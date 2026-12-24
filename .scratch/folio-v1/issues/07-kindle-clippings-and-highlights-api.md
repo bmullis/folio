@@ -4,10 +4,10 @@
 
 **Blocked by:** 06: Device Profile settings & Kindle USB/SSH Transport with Calibre conversion
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Clippings parser handles highlights, notes, bookmarks, UTF-8 BOM, CRLF/LF line endings, and varied date/location formats with deterministic fingerprint deduplication
-- [ ] Imported Clippings automatically match and link to existing Books in the Library by normalized title/author while preserving unlinked Highlights when no Book matches
-- [ ] HTTP daemon exposes `POST /api/highlights/import` (from connected device or submitted raw text), `GET /api/highlights` (filter by `bookId`, search query, limit), and `DELETE /api/highlights/:id`
-- [ ] `GET /api/facets` reflects the up-to-date `highlightsCount`
-- [ ] Behavior tests verify parser edge cases, re-import deduplication, Book linking, and HTTP endpoints using fake `KindleTransport`
+- [x] Clippings parser handles highlights, notes, bookmarks, UTF-8 BOM, CRLF/LF line endings, and varied date/location formats with deterministic fingerprint deduplication
+- [x] Imported Clippings automatically match and link to existing Books in the Library by normalized title/author while preserving unlinked Highlights when no Book matches
+- [x] HTTP daemon exposes `POST /api/highlights/import` (from connected device or submitted raw text), `GET /api/highlights` (filter by `bookId`, search query, limit), and `DELETE /api/highlights/:id`
+- [x] `GET /api/facets` reflects the up-to-date `highlightsCount`
+- [x] Behavior tests verify parser edge cases, re-import deduplication, Book linking, and HTTP endpoints using fake `KindleTransport`

@@ -19,6 +19,7 @@ import {
   FolioError,
   HealthResponse,
   Highlight,
+  HighlightNotFoundError,
   ImportClippingsInput,
   ImportClippingsResult,
   KindleTransportError,
@@ -433,6 +434,10 @@ describe("@folio/schema tagged domain errors", () => {
       new CollectionNotFoundError({
         collectionId: 7,
         message: "Collection 7 not found",
+      }),
+      new HighlightNotFoundError({
+        highlightId: 13,
+        message: "Highlight 13 not found",
       }),
       new ValidationError({ message: "Title is required", field: "title" }),
       new StorageError({ message: "Failed to write file", path: "/tmp/a.epub" }),

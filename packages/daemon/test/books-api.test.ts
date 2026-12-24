@@ -717,6 +717,9 @@ describe("HTTP daemon Books API", () => {
       getDeviceStatus: () => Effect.fail(dbFailure),
       syncBookToKindle: () => Effect.fail(dbFailure),
       unsyncBookFromKindle: () => Effect.fail(dbFailure),
+      importClippings: () => Effect.fail(dbFailure),
+      listHighlights: () => Effect.fail(dbFailure),
+      deleteHighlight: () => Effect.fail(dbFailure),
     });
 
     const failingRouter = createRouter(failingLayer);

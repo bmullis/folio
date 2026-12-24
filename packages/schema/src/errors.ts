@@ -17,6 +17,14 @@ export class CollectionNotFoundError extends Schema.TaggedError<CollectionNotFou
   },
 ) {}
 
+export class HighlightNotFoundError extends Schema.TaggedError<HighlightNotFoundError>()(
+  "HighlightNotFoundError",
+  {
+    highlightId: Schema.Int,
+    message: Schema.String,
+  },
+) {}
+
 export class ValidationError extends Schema.TaggedError<ValidationError>()(
   "ValidationError",
   {
@@ -79,6 +87,7 @@ export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
 export const FolioError = Schema.Union(
   BookNotFoundError,
   CollectionNotFoundError,
+  HighlightNotFoundError,
   ValidationError,
   StorageError,
   CalibreMissingError,
