@@ -27,6 +27,7 @@ import {
   type MetadataCandidate,
 } from "@folio/schema";
 import { CalibreConverter } from "../src/calibre-converter";
+import { CalibreImporterLive } from "../src/calibre-importer";
 import { DEFAULT_DEVICE_PROFILE } from "../src/config";
 import { makeLibraryRepoFromDatabaseLayer } from "../src/db";
 import { EpubExtractorLive } from "../src/epub";
@@ -193,6 +194,8 @@ async function createTestHarness(
     readClippings: () => Effect.succeed(""),
   };
 
+  const repoLayer = makeLibraryRepoFromDatabaseLayer(db);
+  const storageLayer = makeFileStorageLayer({ booksDir, coversDir });
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: tmpDir,
     version: "0.1.0-test",
@@ -200,11 +203,14 @@ async function createTestHarness(
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
-        makeLibraryRepoFromDatabaseLayer(db),
-        makeFileStorageLayer({ booksDir, coversDir }),
+        repoLayer,
+        storageLayer,
         EpubExtractorLive,
         metadataLayer,
         calibreLayer,
+        CalibreImporterLive.pipe(
+          Layer.provide(Layer.mergeAll(repoLayer, storageLayer)),
+        ),
         Layer.succeed(KindleTransport, kindleService),
       ),
     ),
@@ -873,6 +879,17 @@ describe("Folio MCP Server", () => {
                     new CalibreMissingError({ message: "not installed" }),
                   ),
               }),
+              CalibreImporterLive.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    makeLibraryRepoFromDatabaseLayer(db),
+                    makeFileStorageLayer({
+                      booksDir: path.join(tmpDir, "books"),
+                      coversDir: path.join(tmpDir, "covers"),
+                    }),
+                  ),
+                ),
+              ),
               Layer.succeed(KindleTransport, {
                 probe: (profile) =>
                   Effect.succeed({

@@ -9,6 +9,8 @@ import {
   type Book,
   type BookFormat,
   type BookNotFoundError,
+  type CalibreImportPreview,
+  type CalibreImportResult,
   type CalibreMissingError,
   type Collection,
   type CollectionNotFoundError,
@@ -37,6 +39,7 @@ import {
   type UpdateDeviceProfileInput,
 } from "@folio/schema";
 import { CalibreConverter } from "./calibre-converter";
+import { CalibreImporter } from "./calibre-importer";
 import { matchClippingToBookId, parseMyClippings } from "./clippings";
 import { DEFAULT_DEVICE_PROFILE } from "./config";
 import { LibraryRepo } from "./db";
@@ -92,6 +95,18 @@ export interface LibraryServiceShape {
     input: ImportBookServiceInput,
   ) => Effect.Effect<
     ImportBookResponse,
+    ValidationError | StorageError | DatabaseError
+  >;
+  readonly previewCalibreImport: (
+    calibreDir: string,
+  ) => Effect.Effect<
+    CalibreImportPreview,
+    ValidationError | StorageError | DatabaseError
+  >;
+  readonly importCalibreLibrary: (
+    calibreDir: string,
+  ) => Effect.Effect<
+    CalibreImportResult,
     ValidationError | StorageError | DatabaseError
   >;
   readonly getBookCover: (
@@ -218,6 +233,7 @@ export function makeLibraryServiceLayer(
     | EpubExtractor
     | MetadataFetcher
     | CalibreConverter
+    | CalibreImporter
     | KindleTransport
 > {
   return Layer.effect(
@@ -228,6 +244,7 @@ export function makeLibraryServiceLayer(
       const epubExtractor = yield* EpubExtractor;
       const metadataFetcher = yield* MetadataFetcher;
       const calibreConverter = yield* CalibreConverter;
+      const calibreImporter = yield* CalibreImporter;
       const kindleTransport = yield* KindleTransport;
       const fallbackProfile =
         config.defaultDeviceProfile ?? DEFAULT_DEVICE_PROFILE;
@@ -787,6 +804,10 @@ export function makeLibraryServiceLayer(
         updateBook: (id, input) => repo.updateBook(id, input),
         deleteBook,
         importBook,
+        previewCalibreImport: (calibreDir) =>
+          calibreImporter.preview(calibreDir),
+        importCalibreLibrary: (calibreDir) =>
+          calibreImporter.importLibrary(calibreDir),
         getBookCover,
         searchMetadata,
         applyMetadata,

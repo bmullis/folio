@@ -14,6 +14,7 @@ import {
   type DeviceProfile,
 } from "@folio/schema";
 import { makeCalibreConverterLayer } from "../src/calibre-converter";
+import { CalibreImporterLive } from "../src/calibre-importer";
 import {
   matchClippingToBookId,
   parseMyClippings,
@@ -118,6 +119,11 @@ function setupTestHarness(
     Layer.provide(EpubExtractorLive),
     Layer.provide(MetadataFetcherLive),
     Layer.provide(calibreLayer),
+    Layer.provide(
+      CalibreImporterLive.pipe(
+        Layer.provide(Layer.mergeAll(repoLayer, storageLayer)),
+      ),
+    ),
     Layer.provide(fakeTransport.layer),
   );
 
