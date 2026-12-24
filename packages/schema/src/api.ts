@@ -230,6 +230,37 @@ export const ImportClippingsResult = Schema.Struct({
 });
 export type ImportClippingsResult = typeof ImportClippingsResult.Type;
 
+export const CalibreImportRequest = Schema.Struct({
+  calibreDir: NonEmptyTrimmedString,
+});
+export type CalibreImportRequest = typeof CalibreImportRequest.Type;
+
+export const CalibreImportPreview = Schema.Struct({
+  calibreDir: Schema.NonEmptyString,
+  totalBooks: NonNegativeInt,
+  totalFormats: NonNegativeInt,
+  duplicateFormats: NonNegativeInt,
+  newBooks: NonNegativeInt,
+  tagsCount: NonNegativeInt,
+  seriesCount: NonNegativeInt,
+  sampleTitles: Schema.Array(Schema.String),
+});
+export type CalibreImportPreview = typeof CalibreImportPreview.Type;
+
+export const CalibreImportItemError = Schema.Struct({
+  title: Schema.String,
+  message: Schema.String,
+});
+export type CalibreImportItemError = typeof CalibreImportItemError.Type;
+
+export const CalibreImportResult = Schema.Struct({
+  imported: NonNegativeInt,
+  skippedDuplicates: NonNegativeInt,
+  failed: NonNegativeInt,
+  errors: Schema.Array(CalibreImportItemError),
+});
+export type CalibreImportResult = typeof CalibreImportResult.Type;
+
 export const HealthResponse = Schema.Struct({
   ok: Schema.Boolean,
   service: Schema.Literal("folio-daemon"),

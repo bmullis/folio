@@ -15,6 +15,7 @@ import {
   CalibreConverter,
   CALIBRE_INSTALL_GUIDANCE,
 } from "../src/calibre-converter";
+import { CalibreImporterLive } from "../src/calibre-importer";
 import { makeLibraryRepoFromDatabaseLayer } from "../src/db";
 import { EpubExtractorLive } from "../src/epub";
 import { makeFileStorageLayer } from "../src/file-storage";
@@ -58,6 +59,9 @@ function makeTestContext(): TestContext {
         EpubExtractorLive,
         MetadataFetcherLive,
         unavailableCalibreLayer,
+        CalibreImporterLive.pipe(
+          Layer.provide(Layer.mergeAll(repoLayer, storageLayer)),
+        ),
         KindleTransportLive,
       ),
     ),

@@ -2,6 +2,7 @@ import { Effect, Layer, ManagedRuntime, ParseResult, Schema } from "effect";
 import {
   ApplyMetadataInput,
   BookNotFoundError,
+  CalibreImportRequest,
   CalibreMissingError,
   CollectionBooksInput,
   CollectionNotFoundError,
@@ -510,6 +511,34 @@ export function handleRequest(
         const importInput = yield* parseImportRequest(request);
         const result = yield* library.importBook(importInput);
         return jsonResponse(result, result.deduplicated ? 200 : 201);
+      }
+
+      if (pathname === "/api/import/calibre/preview") {
+        if (method !== "POST") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const rawBody = yield* parseJsonBody(request);
+        const input = yield* decodeInput(CalibreImportRequest, rawBody);
+        const preview = yield* library.previewCalibreImport(input.calibreDir);
+        return jsonResponse(preview, 200);
+      }
+
+      if (pathname === "/api/import/calibre") {
+        if (method !== "POST") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const rawBody = yield* parseJsonBody(request);
+        const input = yield* decodeInput(CalibreImportRequest, rawBody);
+        const result = yield* library.importCalibreLibrary(input.calibreDir);
+        return jsonResponse(result, 200);
       }
 
       const syncMatch = /^\/api\/books\/([^/]+)\/sync$/.exec(pathname);

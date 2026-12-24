@@ -2,6 +2,7 @@ import { Layer } from "effect";
 import type { DatabaseError } from "@folio/schema";
 import packageJson from "../package.json";
 import { makeCalibreConverterLayer } from "./calibre-converter";
+import { CalibreImporterLive } from "./calibre-importer";
 import {
   defaultDeviceProfileFromConfig,
   loadConfig,
@@ -38,6 +39,10 @@ export function makeLiveLibraryServiceLayer(
   const transportLayer = makeKindleTransportLayer(
     config.sshPassword !== undefined ? { sshPassword: config.sshPassword } : {},
   );
+  const coreStorageAndRepo = Layer.mergeAll(repoLayer, storageLayer);
+  const calibreImporterLayer = CalibreImporterLive.pipe(
+    Layer.provide(coreStorageAndRepo),
+  );
 
   return makeLibraryServiceLayer({
     dataDir: config.dataDir,
@@ -46,11 +51,11 @@ export function makeLiveLibraryServiceLayer(
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
-        repoLayer,
-        storageLayer,
+        coreStorageAndRepo,
         EpubExtractorLive,
         MetadataFetcherLive,
         calibreLayer,
+        calibreImporterLayer,
         transportLayer,
       ),
     ),

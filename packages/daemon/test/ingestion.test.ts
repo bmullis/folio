@@ -16,6 +16,7 @@ import {
   CalibreConverter,
   CALIBRE_INSTALL_GUIDANCE,
 } from "../src/calibre-converter";
+import { CalibreImporterLive } from "../src/calibre-importer";
 import { LibraryRepo, makeLibraryRepoFromDatabaseLayer } from "../src/db";
 import { EpubExtractor, EpubExtractorLive } from "../src/epub";
 import { FileStorage, makeFileStorageLayer } from "../src/file-storage";
@@ -150,6 +151,9 @@ function makeTestContext(): IngestionTestContext {
         EpubExtractorLive,
         MetadataFetcherLive,
         unavailableCalibreLayer,
+        CalibreImporterLive.pipe(
+          Layer.provide(Layer.mergeAll(repoLayer, storageLayer)),
+        ),
         KindleTransportLive,
       ),
     ),
@@ -599,6 +603,9 @@ describe("Managed ebook ingestion, Cover serving & cleanup", () => {
             EpubExtractorLive,
             MetadataFetcherLive,
             unavailableCalibreLayer,
+            CalibreImporterLive.pipe(
+              Layer.provide(Layer.mergeAll(repoLayer, failingCoverStorageLayer)),
+            ),
             KindleTransportLive,
           ),
         ),

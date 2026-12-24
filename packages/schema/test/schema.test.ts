@@ -5,6 +5,10 @@ import {
   Book,
   BookFormat,
   BookNotFoundError,
+  CalibreImportItemError,
+  CalibreImportPreview,
+  CalibreImportRequest,
+  CalibreImportResult,
   CalibreMissingError,
   Collection,
   CollectionBooksInput,
@@ -433,6 +437,67 @@ describe("@folio/schema API payloads", () => {
       message: "Book 99 not found",
     });
     expect(Schema.encodeSync(ErrorResponse)(errResp)).toEqual(errResp);
+  });
+
+  test("validates CalibreImportRequest, CalibreImportPreview, and CalibreImportResult", () => {
+    const req = Schema.decodeUnknownSync(CalibreImportRequest)({
+      calibreDir: "  /Users/example/Calibre Library  ",
+    });
+    expect(req.calibreDir).toBe("/Users/example/Calibre Library");
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(CalibreImportRequest)({
+          calibreDir: "   ",
+        }),
+      ),
+    ).toBe(true);
+
+    const preview = Schema.decodeUnknownSync(CalibreImportPreview)({
+      calibreDir: "/Users/example/Calibre Library",
+      totalBooks: 12,
+      totalFormats: 15,
+      duplicateFormats: 3,
+      newBooks: 9,
+      tagsCount: 8,
+      seriesCount: 4,
+      sampleTitles: ["Dune", "Foundation"],
+    });
+    expect(Schema.encodeSync(CalibreImportPreview)(preview)).toEqual(preview);
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(CalibreImportPreview)({
+          ...preview,
+          duplicateFormats: -1,
+        }),
+      ),
+    ).toBe(true);
+
+    const itemError = Schema.decodeUnknownSync(CalibreImportItemError)({
+      title: "Broken Book",
+      message: "Format file not found",
+    });
+    expect(Schema.encodeSync(CalibreImportItemError)(itemError)).toEqual(
+      itemError,
+    );
+
+    const result = Schema.decodeUnknownSync(CalibreImportResult)({
+      imported: 8,
+      skippedDuplicates: 3,
+      failed: 1,
+      errors: [itemError],
+    });
+    expect(Schema.encodeSync(CalibreImportResult)(result)).toEqual(result);
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(CalibreImportResult)({
+          ...result,
+          imported: -2,
+        }),
+      ),
+    ).toBe(true);
   });
 });
 

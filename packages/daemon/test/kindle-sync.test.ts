@@ -23,6 +23,7 @@ import {
   CALIBRE_INSTALL_GUIDANCE,
   makeCalibreConverterLayer,
 } from "../src/calibre-converter";
+import { CalibreImporterLive } from "../src/calibre-importer";
 import {
   DEFAULT_DEVICE_PROFILE,
   defaultDeviceProfileFromConfig,
@@ -316,6 +317,9 @@ function makeHarness(options: {
         EpubExtractorLive,
         MetadataFetcherLive,
         fakeCalibre.layer,
+        CalibreImporterLive.pipe(
+          Layer.provide(Layer.mergeAll(repoLayer, storageLayer)),
+        ),
         fakeTransport.layer,
       ),
     ),
