@@ -228,18 +228,25 @@ export function CalibreImportPanel({
               borderWidth: 1,
             }}
           >
-            <TextInput
-              ref={inputRef}
-              placeholder="/path/to/Calibre Library"
-              defaultValue={state.calibreDir}
-              onTextChanged={(change) =>
-                dispatch({
-                  type: "SET_CALIBRE_DIR",
-                  calibreDir: change.text,
-                })
-              }
-              layout={{ flex: 1 }}
-            />
+            {state.importing ? (
+              <Text fontSize={13} color={theme.textSecondary} numberOfLines={1}>
+                {state.calibreDir}
+              </Text>
+            ) : (
+              <TextInput
+                ref={inputRef}
+                placeholder="/path/to/Calibre Library"
+                defaultValue={state.calibreDir}
+                onTextChanged={(change) => {
+                  if (state.importing) return;
+                  dispatch({
+                    type: "SET_CALIBRE_DIR",
+                    calibreDir: change.text,
+                  });
+                }}
+                layout={{ flex: 1 }}
+              />
+            )}
           </View>
 
           {isDesktopSupported() ? (

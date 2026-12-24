@@ -197,6 +197,33 @@ describe("calibre-import-state", () => {
     expect(failed.error).toBe("Permission denied");
   });
 
+  test("SET_CALIBRE_DIR is ignored while importing is true", () => {
+    let state = calibreImportReducer(createInitialCalibreImportState(), {
+      type: "OPEN",
+    });
+    state = calibreImportReducer(state, {
+      type: "SET_CALIBRE_DIR",
+      calibreDir: "/Users/example/Calibre Library",
+    });
+    const preview = makePreview();
+    state = calibreImportReducer(state, {
+      type: "PREVIEW_SUCCEEDED",
+      preview,
+    });
+    const importingState = calibreImportReducer(state, {
+      type: "IMPORT_STARTED",
+    });
+
+    const afterAttempt = calibreImportReducer(importingState, {
+      type: "SET_CALIBRE_DIR",
+      calibreDir: "/Users/example/Other Calibre",
+    });
+    expect(afterAttempt).toBe(importingState);
+    expect(afterAttempt.calibreDir).toBe("/Users/example/Calibre Library");
+    expect(afterAttempt.preview).toEqual(preview);
+    expect(afterAttempt.importing).toBe(true);
+  });
+
   test("CLOSE resets all state cleanly", () => {
     let state = calibreImportReducer(createInitialCalibreImportState(), {
       type: "OPEN",

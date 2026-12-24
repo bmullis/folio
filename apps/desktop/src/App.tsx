@@ -523,21 +523,25 @@ export function App() {
 
   const handleRunCalibreImport = useCallback(
     async (calibreDir: string) => {
-      calibrePreviewSeq.current += 1;
+      const requestId = ++calibrePreviewSeq.current;
       dispatchCalibreImport({ type: "IMPORT_STARTED" });
       try {
         const result = await client.importCalibreLibrary(calibreDir);
-        dispatchCalibreImport({ type: "IMPORT_SUCCEEDED", result });
+        if (calibrePreviewSeq.current === requestId) {
+          dispatchCalibreImport({ type: "IMPORT_SUCCEEDED", result });
+        }
         await refreshFacets();
         setRefreshToken((n) => n + 1);
       } catch (error) {
         if (error instanceof DaemonConnectionError) {
           dispatch({ type: "CONNECTION_FAILED", message: error.message });
         }
-        dispatchCalibreImport({
-          type: "IMPORT_FAILED",
-          message: formatErrorMessage(error),
-        });
+        if (calibrePreviewSeq.current === requestId) {
+          dispatchCalibreImport({
+            type: "IMPORT_FAILED",
+            message: formatErrorMessage(error),
+          });
+        }
       }
     },
     [client, refreshFacets],

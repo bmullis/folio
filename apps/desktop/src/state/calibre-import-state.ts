@@ -53,7 +53,7 @@ export function calibreImportReducer(
     case "CLOSE":
       return createInitialCalibreImportState();
     case "SET_CALIBRE_DIR":
-      if (action.calibreDir === state.calibreDir) {
+      if (state.importing || action.calibreDir === state.calibreDir) {
         return state;
       }
       return {
