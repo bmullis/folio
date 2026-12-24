@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Effect, Either, Schema } from "effect";
+import { Effect, Either, JSONSchema, Schema } from "effect";
 import {
   ApplyMetadataInput,
   Book,
@@ -26,6 +26,15 @@ import {
   LibraryFacets,
   ListBooksQuery,
   ListHighlightsQuery,
+  McpEmptyInput,
+  McpGetBookInput,
+  McpListBooksOutput,
+  McpListCollectionsOutput,
+  McpListHighlightsOutput,
+  McpManageCollectionInput,
+  McpSearchMetadataOutput,
+  McpSyncBookInput,
+  McpUpdateBookInput,
   MetadataCandidate,
   MetadataFetchError,
   MetadataSearchQuery,
@@ -481,5 +490,70 @@ describe("@folio/schema tagged domain errors", () => {
       ),
     );
     expect(handled).toBe("handled:99");
+  });
+});
+
+describe("@folio/schema MCP tool contracts", () => {
+  test("validates MCP input payloads and defaults", () => {
+    expect(Schema.decodeUnknownSync(McpEmptyInput)({})).toEqual({});
+    expect(Schema.decodeUnknownSync(McpGetBookInput)({ bookId: 5 })).toEqual({
+      bookId: 5,
+    });
+    expect(
+      Either.isLeft(Schema.decodeUnknownEither(McpGetBookInput)({ bookId: 0 })),
+    ).toBe(true);
+
+    const update = Schema.decodeUnknownSync(McpUpdateBookInput)({
+      bookId: 2,
+      title: "  Dune Messiah  ",
+      readingStatus: "reading",
+      addTags: ["sci-fi"],
+    });
+    expect(update.title).toBe("Dune Messiah");
+    expect(update.readingStatus).toBe("reading");
+
+    const manage = Schema.decodeUnknownSync(McpManageCollectionInput)({
+      action: "create",
+      name: "  Favorites  ",
+      symbolName: "star",
+    });
+    expect(manage.name).toBe("Favorites");
+
+    const syncDefault = Schema.decodeUnknownSync(McpSyncBookInput)({
+      bookId: 4,
+    });
+    expect(syncDefault.action).toBe("sync");
+
+    const unsync = Schema.decodeUnknownSync(McpSyncBookInput)({
+      bookId: 4,
+      action: "unsync",
+    });
+    expect(unsync.action).toBe("unsync");
+  });
+
+  test("generates JSON Schema objects for all MCP tool inputs and outputs", () => {
+    const schemas: ReadonlyArray<Schema.Schema.Any> = [
+      McpEmptyInput,
+      ListBooksQuery,
+      McpGetBookInput,
+      McpUpdateBookInput,
+      McpManageCollectionInput,
+      MetadataSearchQuery,
+      ListHighlightsQuery,
+      McpSyncBookInput,
+      LibraryFacets,
+      McpListBooksOutput,
+      Book,
+      McpListCollectionsOutput,
+      Collection,
+      McpSearchMetadataOutput,
+      McpListHighlightsOutput,
+      SyncStatus,
+    ];
+
+    for (const schema of schemas) {
+      const jsonSchema = JSONSchema.make(schema);
+      expect(jsonSchema).toHaveProperty("type", "object");
+    }
   });
 });

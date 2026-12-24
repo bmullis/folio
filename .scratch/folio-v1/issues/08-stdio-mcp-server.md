@@ -4,9 +4,9 @@
 
 **Blocked by:** 04: Collections & Tags management end-to-end, 05: Online metadata & Cover enrichment (Open Library + Google Books), 07: Kindle My Clippings.txt import, Book matching & Highlights API
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `bun run mcp` starts a stdio MCP server using `@modelcontextprotocol/sdk` backed by `LibraryService`
-- [ ] MCP tools cover: listing/searching Books, getting Book details & Library Facets, updating Book metadata/Tags/Reading Status, managing Collections, searching Metadata Candidates, searching Highlights, and checking Kindle status / syncing a Book
-- [ ] All MCP tool arguments and structured outputs validate through `@folio/schema` with clean error reporting
-- [ ] Behavior tests exercise MCP tool invocation end-to-end through an in-memory MCP transport against `:memory:` SQLite and fake external Layers
+- [x] `bun run mcp` starts a stdio MCP server using `@modelcontextprotocol/sdk` backed by `LibraryService`
+- [x] MCP tools cover: listing/searching Books, getting Book details & Library Facets, updating Book metadata/Tags/Reading Status, managing Collections, searching Metadata Candidates, searching Highlights, and checking Kindle status / syncing a Book
+- [x] All MCP tool arguments and structured outputs validate through `@folio/schema` with clean error reporting
+- [x] Behavior tests exercise MCP tool invocation end-to-end through an in-memory MCP transport against `:memory:` SQLite and fake external Layers
