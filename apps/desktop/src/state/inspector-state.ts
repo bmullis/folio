@@ -489,6 +489,22 @@ export function buildApplyMetadataInput(
   return payload;
 }
 
+export function hasApplicableEnrichmentFields(
+  candidate: MetadataCandidate,
+  fields: EnrichmentFieldSelection,
+): boolean {
+  return (
+    (fields.title && candidate.title.trim().length > 0) ||
+    (fields.authors && candidate.authors.length > 0) ||
+    (fields.publisher && candidate.publisher !== undefined) ||
+    (fields.publishedDate && candidate.publishedDate !== undefined) ||
+    (fields.description && candidate.description !== undefined) ||
+    (fields.isbn && candidate.isbn !== undefined) ||
+    (fields.tags && candidate.tags.length > 0) ||
+    (fields.cover && candidate.coverUrl !== undefined)
+  );
+}
+
 export function getMetadataSourceLabel(source: MetadataSource): string {
   switch (source) {
     case "openlibrary":

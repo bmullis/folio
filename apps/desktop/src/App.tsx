@@ -85,6 +85,17 @@ export function App() {
     Readonly<Record<number, number>>
   >({});
   const booksRequestSeq = useRef(0);
+  const metadataSearchSeq = useRef(0);
+
+  const dispatchEnrichmentSafe = useCallback(
+    (action: Parameters<typeof dispatchEnrichment>[0]) => {
+      if (action.type === "CLOSE" || action.type === "OPEN") {
+        metadataSearchSeq.current += 1;
+      }
+      dispatchEnrichment(action);
+    },
+    [],
+  );
 
   const checkHealthAndFacets = useCallback(async () => {
     dispatch({ type: "CONNECTION_CHECKING" });
@@ -171,8 +182,8 @@ export function App() {
 
   const handleCloseInspector = useCallback(() => {
     dispatch({ type: "SELECT_BOOK", bookId: null });
-    dispatchEnrichment({ type: "CLOSE" });
-  }, []);
+    dispatchEnrichmentSafe({ type: "CLOSE" });
+  }, [dispatchEnrichmentSafe]);
 
   const handleImportPath = useCallback(
     async (filePath: string) => {
@@ -223,7 +234,7 @@ export function App() {
       try {
         await client.deleteBook(bookId);
         dispatch({ type: "BOOK_DELETED", bookId });
-        dispatchEnrichment({ type: "CLOSE" });
+        dispatchEnrichmentSafe({ type: "CLOSE" });
         await refreshFacets();
         setRefreshToken((n) => n + 1);
         return { ok: true };
@@ -234,37 +245,43 @@ export function App() {
         return { ok: false, message: formatErrorMessage(error) };
       }
     },
-    [client, refreshFacets],
+    [client, dispatchEnrichmentSafe, refreshFacets],
   );
 
-  const handleOpenEnrichment = useCallback((book: Book) => {
-    setShowImportBar(false);
-    setCollectionDialog({ mode: "closed" });
-    dispatchEnrichment({ type: "OPEN", book });
-  }, []);
+  const handleOpenEnrichment = useCallback(
+    (book: Book) => {
+      setShowImportBar(false);
+      setCollectionDialog({ mode: "closed" });
+      dispatchEnrichmentSafe({ type: "OPEN", book });
+    },
+    [dispatchEnrichmentSafe],
+  );
 
   const handleSearchMetadata = useCallback(
     async (query: Partial<MetadataSearchQueryEncoded>) => {
-      dispatchEnrichment({ type: "SEARCH_STARTED" });
+      const requestId = ++metadataSearchSeq.current;
+      dispatchEnrichmentSafe({ type: "SEARCH_STARTED" });
       try {
         const candidates = await client.searchMetadata(query);
-        dispatchEnrichment({ type: "SEARCH_SUCCEEDED", candidates });
+        if (metadataSearchSeq.current !== requestId) return;
+        dispatchEnrichmentSafe({ type: "SEARCH_SUCCEEDED", candidates });
       } catch (error) {
+        if (metadataSearchSeq.current !== requestId) return;
         if (error instanceof DaemonConnectionError) {
           dispatch({ type: "CONNECTION_FAILED", message: error.message });
         }
-        dispatchEnrichment({
+        dispatchEnrichmentSafe({
           type: "SEARCH_FAILED",
           message: formatErrorMessage(error),
         });
       }
     },
-    [client],
+    [client, dispatchEnrichmentSafe],
   );
 
   const handleApplyMetadata = useCallback(
     async (bookId: number, input: ApplyMetadataInputEncoded) => {
-      dispatchEnrichment({ type: "APPLY_STARTED" });
+      dispatchEnrichmentSafe({ type: "APPLY_STARTED" });
       try {
         const updated = await client.applyMetadata(bookId, input);
         dispatch({ type: "BOOK_UPDATED", book: updated });
@@ -274,24 +291,25 @@ export function App() {
             [bookId]: (prev[bookId] ?? 0) + 1,
           }));
         }
-        dispatchEnrichment({ type: "APPLY_SUCCEEDED" });
+        dispatchEnrichmentSafe({ type: "APPLY_SUCCEEDED" });
         await refreshFacets();
         setRefreshToken((n) => n + 1);
       } catch (error) {
         if (error instanceof DaemonConnectionError) {
           dispatch({ type: "CONNECTION_FAILED", message: error.message });
         }
-        dispatchEnrichment({
+        dispatchEnrichmentSafe({
           type: "APPLY_FAILED",
           message: formatErrorMessage(error),
         });
       }
     },
-    [client, refreshFacets],
+    [client, dispatchEnrichmentSafe, refreshFacets],
   );
 
   const handleOpenCreateCollection = useCallback(() => {
     setShowImportBar(false);
+    dispatchEnrichmentSafe({ type: "CLOSE" });
     setCollectionDialog({
       mode: "create",
       name: "",
@@ -299,30 +317,38 @@ export function App() {
       submitting: false,
       error: null,
     });
-  }, []);
+  }, [dispatchEnrichmentSafe]);
 
-  const handleOpenRenameCollection = useCallback((col: CollectionFacet) => {
-    setShowImportBar(false);
-    setCollectionDialog({
-      mode: "rename",
-      collectionId: col.id,
-      name: col.name,
-      symbolName: col.symbolName,
-      submitting: false,
-      error: null,
-    });
-  }, []);
+  const handleOpenRenameCollection = useCallback(
+    (col: CollectionFacet) => {
+      setShowImportBar(false);
+      dispatchEnrichmentSafe({ type: "CLOSE" });
+      setCollectionDialog({
+        mode: "rename",
+        collectionId: col.id,
+        name: col.name,
+        symbolName: col.symbolName,
+        submitting: false,
+        error: null,
+      });
+    },
+    [dispatchEnrichmentSafe],
+  );
 
-  const handleOpenDeleteCollection = useCallback((col: CollectionFacet) => {
-    setShowImportBar(false);
-    setCollectionDialog({
-      mode: "delete",
-      collectionId: col.id,
-      collectionName: col.name,
-      submitting: false,
-      error: null,
-    });
-  }, []);
+  const handleOpenDeleteCollection = useCallback(
+    (col: CollectionFacet) => {
+      setShowImportBar(false);
+      dispatchEnrichmentSafe({ type: "CLOSE" });
+      setCollectionDialog({
+        mode: "delete",
+        collectionId: col.id,
+        collectionName: col.name,
+        submitting: false,
+        error: null,
+      });
+    },
+    [dispatchEnrichmentSafe],
+  );
 
   const handleSubmitCollectionDialog = useCallback(async () => {
     if (collectionDialog.mode === "closed") return;
@@ -515,6 +541,11 @@ export function App() {
         : null,
     [state.books, state.selectedBookId],
   );
+  const selectedBookId = selectedBook?.id ?? null;
+
+  useEffect(() => {
+    dispatchEnrichmentSafe({ type: "CLOSE" });
+  }, [selectedBookId, dispatchEnrichmentSafe]);
 
   const windowSubtitle =
     state.connectionState === "disconnected"
@@ -546,6 +577,7 @@ export function App() {
           onItemPress={(itemId) => {
             if (itemId === "import") {
               setCollectionDialog({ mode: "closed" });
+              dispatchEnrichmentSafe({ type: "CLOSE" });
               setShowImportBar((open) => !open);
             } else if (itemId === "refresh") {
               void checkHealthAndFacets();
@@ -783,7 +815,7 @@ export function App() {
         <EnrichmentPicker
           book={selectedBook}
           state={enrichmentState}
-          dispatch={dispatchEnrichment}
+          dispatch={dispatchEnrichmentSafe}
           onSearch={handleSearchMetadata}
           onApply={handleApplyMetadata}
           theme={theme}

@@ -77,6 +77,10 @@ export function BookInspector({
 }: BookInspectorProps) {
   const containerRef = useRef<ViewRef | null>(null);
   const tagInputRef = useRef<TextInputRef | null>(null);
+  const activeBookIdRef = useRef(book.id);
+  const actionSeqRef = useRef(0);
+  activeBookIdRef.current = book.id;
+
   const [draft, setDraft] = useState<BookDraft>(() => createBookDraft(book));
   const [draftRevision, setDraftRevision] = useState(0);
   const [newTagText, setNewTagText] = useState("");
@@ -94,6 +98,15 @@ export function BookInspector({
     setFeedback(null);
   }, [book.id, book.updatedAt]);
 
+  // Clear tag input and in-flight state when switching to a different Book
+  useEffect(() => {
+    actionSeqRef.current += 1;
+    setSaving(false);
+    setDeleting(false);
+    setNewTagText("");
+    tagInputRef.current?.setText("");
+  }, [book.id]);
+
   const diff = useMemo(() => buildUpdateBookDiff(book, draft), [book, draft]);
   const statusBadge = getReadingStatusBadge(book.readingStatus, theme.isDark);
   const inputKeyPrefix = `${book.id}:${book.updatedAt}:${draftRevision}`;
@@ -109,9 +122,17 @@ export function BookInspector({
     }
     if (!diff.hasChanges) return;
 
+    const targetBookId = book.id;
+    const reqSeq = ++actionSeqRef.current;
     setSaving(true);
     setFeedback(null);
-    const result = await onSave(book.id, diff.input);
+    const result = await onSave(targetBookId, diff.input);
+    if (
+      actionSeqRef.current !== reqSeq ||
+      activeBookIdRef.current !== targetBookId
+    ) {
+      return;
+    }
     setSaving(false);
     if (result.ok) {
       setFeedback({ isError: false, text: "Saved changes." });
@@ -126,6 +147,8 @@ export function BookInspector({
   const handleReset = () => {
     setDraft(createBookDraft(book));
     setDraftRevision((r) => r + 1);
+    setNewTagText("");
+    tagInputRef.current?.setText("");
     setFeedback(null);
   };
 
@@ -138,6 +161,8 @@ export function BookInspector({
   };
 
   const handleDelete = async () => {
+    const targetBookId = book.id;
+    const reqSeq = ++actionSeqRef.current;
     if (isDesktopSupported()) {
       const choice = await DesktopDialog.showMessageBox({
         title: `Delete "${book.title}"?`,
@@ -147,6 +172,12 @@ export function BookInspector({
         buttons: ["Delete Book", "Cancel"],
         parentView: containerRef.current ?? undefined,
       });
+      if (
+        actionSeqRef.current !== reqSeq ||
+        activeBookIdRef.current !== targetBookId
+      ) {
+        return;
+      }
       if (choice.buttonIndex !== 0) {
         return;
       }
@@ -154,7 +185,13 @@ export function BookInspector({
 
     setDeleting(true);
     setFeedback(null);
-    const result = await onDelete(book.id);
+    const result = await onDelete(targetBookId);
+    if (
+      actionSeqRef.current !== reqSeq ||
+      activeBookIdRef.current !== targetBookId
+    ) {
+      return;
+    }
     setDeleting(false);
     if (!result.ok) {
       setFeedback({

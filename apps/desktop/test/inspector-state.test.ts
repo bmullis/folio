@@ -10,6 +10,7 @@ import {
   enrichmentReducer,
   formatBytes,
   getMetadataSourceLabel,
+  hasApplicableEnrichmentFields,
   parseAuthorsText,
   removeTagFromDraft,
   toggleCollectionInDraft,
@@ -270,6 +271,26 @@ describe("enrichmentReducer & buildApplyMetadataInput", () => {
       authors: ["Ursula K. Le Guin"],
       downloadCover: false,
     });
+  });
+
+  test("hasApplicableEnrichmentFields returns false when no available fields are selected", () => {
+    const candidate = sampleCandidates[1];
+    if (candidate === undefined) {
+      throw new Error("Expected candidate");
+    }
+
+    expect(
+      hasApplicableEnrichmentFields(candidate, createDefaultEnrichmentFields()),
+    ).toBe(true);
+
+    // Uncheck the only two available fields on candidate[1] (title and authors)
+    expect(
+      hasApplicableEnrichmentFields(candidate, {
+        ...createDefaultEnrichmentFields(),
+        title: false,
+        authors: false,
+      }),
+    ).toBe(false);
   });
 
   test("getMetadataSourceLabel and formatBytes format labels cleanly", () => {

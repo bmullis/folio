@@ -23,6 +23,7 @@ import {
 import {
   buildApplyMetadataInput,
   getMetadataSourceLabel,
+  hasApplicableEnrichmentFields,
   type EnrichmentAction,
   type EnrichmentFieldKey,
   type EnrichmentState,
@@ -250,8 +251,13 @@ export function EnrichmentPicker({
     });
   };
 
+  const canApply =
+    selectedCandidate !== null &&
+    !state.applying &&
+    hasApplicableEnrichmentFields(selectedCandidate, state.fields);
+
   const handleApply = () => {
-    if (selectedCandidate === null || state.applying) return;
+    if (!canApply || selectedCandidate === null) return;
     const payload = buildApplyMetadataInput(selectedCandidate, state.fields);
     void onApply(book.id, payload);
   };
@@ -334,6 +340,7 @@ export function EnrichmentPicker({
               symbolName="xmark"
               variant="borderless"
               size="small"
+              disabled={state.applying}
               accessibilityLabel="Close metadata picker"
               onPress={() => dispatch({ type: "CLOSE" })}
             />
@@ -715,7 +722,7 @@ export function EnrichmentPicker({
                 <Button
                   title={state.applying ? "Applying…" : "Apply Metadata"}
                   variant="default"
-                  disabled={selectedCandidate === null || state.applying}
+                  disabled={!canApply}
                   onPress={handleApply}
                 />
               </>
