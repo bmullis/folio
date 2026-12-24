@@ -1,0 +1,259 @@
+import { Effect, Layer, ManagedRuntime, ParseResult, Schema } from "effect";
+import {
+  BookNotFoundError,
+  CreateBookInput,
+  DatabaseError,
+  ErrorResponse,
+  ListBooksQuery,
+  UpdateBookInput,
+  ValidationError,
+} from "@folio/schema";
+import { LibraryService } from "./library-service";
+
+type RouteError = ValidationError | BookNotFoundError | DatabaseError;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+    },
+  });
+}
+
+function errorResponse(
+  status: number,
+  error: string,
+  message: string,
+  details?: unknown,
+): Response {
+  const payload: ErrorResponse =
+    details !== undefined ? { error, message, details } : { error, message };
+  return jsonResponse(payload, status);
+}
+
+function parseBookId(rawId: string): Effect.Effect<number, ValidationError> {
+  if (!/^\d+$/.test(rawId)) {
+    return Effect.fail(
+      new ValidationError({
+        message: `Invalid book id: "${rawId}"`,
+        field: "id",
+      }),
+    );
+  }
+  const parsed = Number.parseInt(rawId, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return Effect.fail(
+      new ValidationError({
+        message: `Invalid book id: "${rawId}"`,
+        field: "id",
+      }),
+    );
+  }
+  return Effect.succeed(parsed);
+}
+
+function parseJsonBody(
+  request: Request,
+): Effect.Effect<unknown, ValidationError> {
+  return Effect.tryPromise({
+    try: () => request.json(),
+    catch: () =>
+      new ValidationError({
+        message: "Request body must be valid JSON",
+      }),
+  });
+}
+
+function decodeInput<A, I>(
+  schema: Schema.Schema<A, I>,
+  value: unknown,
+): Effect.Effect<A, ValidationError> {
+  return Schema.decodeUnknown(schema)(value).pipe(
+    Effect.mapError(
+      (err) =>
+        new ValidationError({
+          message: ParseResult.TreeFormatter.formatErrorSync(err),
+        }),
+    ),
+  );
+}
+
+function parseIntParam(raw: string): number | string {
+  if (/^-?\d+$/.test(raw)) {
+    return Number.parseInt(raw, 10);
+  }
+  return raw;
+}
+
+function parseBooleanParam(raw: string): boolean | string {
+  const lower = raw.toLowerCase();
+  if (lower === "true" || lower === "1") return true;
+  if (lower === "false" || lower === "0") return false;
+  return raw;
+}
+
+function parseListBooksQuery(
+  searchParams: URLSearchParams,
+): Effect.Effect<ListBooksQuery, ValidationError> {
+  const raw: Record<string, unknown> = {};
+
+  const search = searchParams.get("search");
+  if (search !== null) raw.search = search;
+
+  const collectionId = searchParams.get("collectionId");
+  if (collectionId !== null) raw.collectionId = parseIntParam(collectionId);
+
+  const tag = searchParams.get("tag");
+  if (tag !== null) raw.tag = tag;
+
+  const author = searchParams.get("author");
+  if (author !== null) raw.author = author;
+
+  const series = searchParams.get("series");
+  if (series !== null) raw.series = series;
+
+  const status = searchParams.get("status");
+  if (status !== null) raw.status = status;
+
+  const syncedOnly = searchParams.get("syncedOnly");
+  if (syncedOnly !== null) raw.syncedOnly = parseBooleanParam(syncedOnly);
+
+  const sortBy = searchParams.get("sortBy");
+  if (sortBy !== null) raw.sortBy = sortBy;
+
+  const sortDir = searchParams.get("sortDir");
+  if (sortDir !== null) raw.sortDir = sortDir;
+
+  const limit = searchParams.get("limit");
+  if (limit !== null) raw.limit = parseIntParam(limit);
+
+  const offset = searchParams.get("offset");
+  if (offset !== null) raw.offset = parseIntParam(offset);
+
+  return decodeInput(ListBooksQuery, raw);
+}
+
+export function handleRequest(
+  request: Request,
+): Effect.Effect<Response, never, LibraryService> {
+  const program: Effect.Effect<Response, RouteError, LibraryService> =
+    Effect.gen(function* () {
+      const library = yield* LibraryService;
+      const url = new URL(request.url);
+      const pathname = url.pathname;
+      const method = request.method.toUpperCase();
+
+      if (method === "GET" && pathname === "/health") {
+        const health = yield* library.getHealth();
+        return jsonResponse(health, 200);
+      }
+
+      if (method === "GET" && pathname === "/api/facets") {
+        const facets = yield* library.getFacets();
+        return jsonResponse(facets, 200);
+      }
+
+      if (pathname === "/api/books") {
+        if (method === "GET") {
+          const query = yield* parseListBooksQuery(url.searchParams);
+          const books = yield* library.listBooks(query);
+          return jsonResponse(books, 200);
+        }
+        if (method === "POST") {
+          const rawBody = yield* parseJsonBody(request);
+          const input = yield* decodeInput(CreateBookInput, rawBody);
+          const created = yield* library.createBook(input);
+          return jsonResponse(created, 201);
+        }
+      }
+
+      const bookMatch = /^\/api\/books\/([^/]+)$/.exec(pathname);
+      const rawId = bookMatch?.[1];
+      if (rawId !== undefined) {
+        const bookId = yield* parseBookId(rawId);
+
+        if (method === "GET") {
+          const book = yield* library.getBook(bookId);
+          return jsonResponse(book, 200);
+        }
+        if (method === "PATCH") {
+          const rawBody = yield* parseJsonBody(request);
+          const input = yield* decodeInput(UpdateBookInput, rawBody);
+          const updated = yield* library.updateBook(bookId, input);
+          return jsonResponse(updated, 200);
+        }
+        if (method === "DELETE") {
+          const deleted = yield* library.deleteBook(bookId);
+          return jsonResponse(deleted, 200);
+        }
+      }
+
+      return errorResponse(
+        404,
+        "NotFoundError",
+        `Route ${method} ${pathname} not found`,
+      );
+    });
+
+  return program.pipe(
+    Effect.catchTags({
+      ValidationError: (err) =>
+        Effect.succeed(
+          errorResponse(
+            400,
+            err._tag,
+            err.message,
+            err.field !== undefined ? { field: err.field } : undefined,
+          ),
+        ),
+      BookNotFoundError: (err) =>
+        Effect.succeed(
+          errorResponse(404, err._tag, err.message, { bookId: err.bookId }),
+        ),
+      DatabaseError: (err) =>
+        Effect.succeed(
+          errorResponse(
+            500,
+            err._tag,
+            err.message,
+            err.operation !== undefined
+              ? { operation: err.operation }
+              : undefined,
+          ),
+        ),
+    }),
+    Effect.catchAllDefect((defect) =>
+      Effect.succeed(
+        errorResponse(
+          500,
+          "InternalServerError",
+          defect instanceof Error ? defect.message : String(defect),
+        ),
+      ),
+    ),
+  );
+}
+
+export interface HttpRouter {
+  readonly handle: (request: Request) => Promise<Response>;
+  readonly dispose: () => Promise<void>;
+}
+
+export function createRouter<E>(
+  layer: Layer.Layer<LibraryService, E>,
+): HttpRouter {
+  const runtime = ManagedRuntime.make(layer);
+
+  return {
+    handle: (request: Request) =>
+      runtime.runPromise(handleRequest(request)).catch((cause) =>
+        errorResponse(
+          500,
+          "InternalServerError",
+          cause instanceof Error ? cause.message : String(cause),
+        ),
+      ),
+    dispose: () => runtime.dispose(),
+  };
+}
