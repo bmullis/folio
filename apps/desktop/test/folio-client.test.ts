@@ -1,0 +1,357 @@
+import { describe, expect, test } from "bun:test";
+import type {
+  Book,
+  Collection,
+  HealthResponse,
+  ImportBookResponse,
+  LibraryFacets,
+} from "@folio/schema";
+import {
+  ApiError,
+  DaemonConnectionError,
+  FolioClient,
+  SchemaDecodeError,
+  type FetchLike,
+} from "../src/client/folio-client";
+
+function makeBook(overrides: Partial<Book> = {}): Book {
+  return {
+    id: 1,
+    title: "The Left Hand of Darkness",
+    sortTitle: "left hand of darkness, the",
+    authors: ["Ursula K. Le Guin"],
+    series: "Hainish Cycle",
+    seriesIndex: 4,
+    description: "A science fiction classic.",
+    publisher: "Ace Books",
+    publishedDate: "1969",
+    language: "en",
+    isbn: "9780441478125",
+    rating: 5,
+    readingStatus: "reading",
+    coverPath: "/tmp/covers/1.jpg",
+    hasCover: true,
+    tags: ["sci-fi", "classic"],
+    collectionIds: [10],
+    collectionNames: ["Favorites"],
+    formats: [
+      {
+        id: 100,
+        bookId: 1,
+        format: "epub",
+        filePath: "/tmp/books/1/left-hand.epub",
+        sizeBytes: 512000,
+        sha256: "abc123",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    syncedToKindle: true,
+    kindleRemotePath: "/documents/left-hand.azw3",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeHealth(): HealthResponse {
+  return {
+    ok: true,
+    service: "folio-daemon",
+    version: "0.1.0",
+    dataDir: "/tmp/folio",
+    bookCount: 12,
+    calibreAvailable: true,
+  };
+}
+
+function makeFacets(): LibraryFacets {
+  return {
+    totalBooks: 12,
+    readingCount: 2,
+    unreadCount: 6,
+    finishedCount: 4,
+    syncedCount: 3,
+    highlightsCount: 24,
+    collections: [
+      { id: 10, name: "Favorites", symbolName: "star", bookCount: 5 },
+    ],
+    authors: [{ name: "Ursula K. Le Guin", count: 3 }],
+    series: [{ name: "Hainish Cycle", count: 2 }],
+    tags: [{ name: "sci-fi", count: 7 }],
+  };
+}
+
+function makeCollection(): Collection {
+  return {
+    id: 10,
+    name: "Favorites",
+    symbolName: "star",
+    bookCount: 1,
+    bookIds: [1],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("FolioClient", () => {
+  test("getHealth decodes HealthResponse and normalizes trailing slashes", async () => {
+    let requestedUrl = "";
+    const stubFetch: FetchLike = async (input) => {
+      requestedUrl = String(input);
+      return jsonRes(makeHealth());
+    };
+
+    const client = new FolioClient({
+      baseUrl: "http://127.0.0.1:4747///",
+      fetch: stubFetch,
+    });
+    const health = await client.getHealth();
+
+    expect(requestedUrl).toBe("http://127.0.0.1:4747/health");
+    expect(health.service).toBe("folio-daemon");
+    expect(health.bookCount).toBe(12);
+    expect(client.getCoverUrl(42)).toBe(
+      "http://127.0.0.1:4747/api/books/42/cover",
+    );
+  });
+
+  test("getFacets decodes LibraryFacets", async () => {
+    const stubFetch: FetchLike = async () => jsonRes(makeFacets());
+    const client = new FolioClient({ fetch: stubFetch });
+    const facets = await client.getFacets();
+
+    expect(facets.totalBooks).toBe(12);
+    expect(facets.collections[0]?.name).toBe("Favorites");
+    expect(facets.tags[0]?.name).toBe("sci-fi");
+  });
+
+  test("listBooks serializes all query params and decodes Book array", async () => {
+    let requestedUrl = "";
+    const stubFetch: FetchLike = async (input) => {
+      requestedUrl = String(input);
+      return jsonRes([makeBook()]);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const books = await client.listBooks({
+      search: "darkness",
+      collectionId: 10,
+      tag: "sci-fi",
+      author: "Ursula K. Le Guin",
+      series: "Hainish Cycle",
+      status: "reading",
+      syncedOnly: true,
+      sortBy: "title",
+      sortDir: "asc",
+      limit: 50,
+      offset: 10,
+    });
+
+    const parsed = new URL(requestedUrl);
+    expect(parsed.pathname).toBe("/api/books");
+    expect(parsed.searchParams.get("search")).toBe("darkness");
+    expect(parsed.searchParams.get("collectionId")).toBe("10");
+    expect(parsed.searchParams.get("tag")).toBe("sci-fi");
+    expect(parsed.searchParams.get("author")).toBe("Ursula K. Le Guin");
+    expect(parsed.searchParams.get("series")).toBe("Hainish Cycle");
+    expect(parsed.searchParams.get("status")).toBe("reading");
+    expect(parsed.searchParams.get("syncedOnly")).toBe("true");
+    expect(parsed.searchParams.get("sortBy")).toBe("title");
+    expect(parsed.searchParams.get("sortDir")).toBe("asc");
+    expect(parsed.searchParams.get("limit")).toBe("50");
+    expect(parsed.searchParams.get("offset")).toBe("10");
+    expect(books).toHaveLength(1);
+    expect(books[0]?.title).toBe("The Left Hand of Darkness");
+  });
+
+  test("listBooks omits empty search and undefined filters", async () => {
+    let requestedUrl = "";
+    const stubFetch: FetchLike = async (input) => {
+      requestedUrl = String(input);
+      return jsonRes([]);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    await client.listBooks({ search: "   ", sortBy: "updated_at", sortDir: "desc" });
+
+    const parsed = new URL(requestedUrl);
+    expect(parsed.searchParams.has("search")).toBe(false);
+    expect(parsed.searchParams.get("sortBy")).toBe("updated_at");
+    expect(parsed.searchParams.get("sortDir")).toBe("desc");
+  });
+
+  test("getBook, createBook, updateBook, deleteBook send expected HTTP methods and payloads", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const stubFetch: FetchLike = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return jsonRes(makeBook());
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    await client.getBook(1);
+    await client.createBook({ title: "Dune", authors: ["Frank Herbert"] });
+    await client.updateBook(1, { readingStatus: "finished", rating: 5 });
+    await client.deleteBook(1);
+
+    expect(calls[0]).toEqual({
+      url: "http://127.0.0.1:4747/api/books/1",
+      method: "GET",
+      body: undefined,
+    });
+    expect(calls[1]).toEqual({
+      url: "http://127.0.0.1:4747/api/books",
+      method: "POST",
+      body: { title: "Dune", authors: ["Frank Herbert"] },
+    });
+    expect(calls[2]).toEqual({
+      url: "http://127.0.0.1:4747/api/books/1",
+      method: "PATCH",
+      body: { readingStatus: "finished", rating: 5 },
+    });
+    expect(calls[3]).toEqual({
+      url: "http://127.0.0.1:4747/api/books/1",
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
+  test("importBookByPath posts filePath and optional tags/collectionIds and decodes ImportBookResponse", async () => {
+    let capturedBody: unknown;
+    const responsePayload: ImportBookResponse = {
+      book: makeBook(),
+      deduplicated: false,
+    };
+    const stubFetch: FetchLike = async (_input, init) => {
+      capturedBody =
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      return jsonRes(responsePayload, 201);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const imported = await client.importBookByPath("/tmp/sample.epub", {
+      tags: ["sci-fi"],
+      collectionIds: [10],
+    });
+
+    expect(capturedBody).toEqual({
+      filePath: "/tmp/sample.epub",
+      tags: ["sci-fi"],
+      collectionIds: [10],
+    });
+    expect(imported.deduplicated).toBe(false);
+    expect(imported.book.id).toBe(1);
+  });
+
+  test("listCollections and createCollection decode Collection responses", async () => {
+    const stubFetch: FetchLike = async (input, init) => {
+      const method = init?.method ?? "GET";
+      if (method === "GET") return jsonRes([makeCollection()]);
+      return jsonRes(makeCollection(), 201);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const list = await client.listCollections();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.name).toBe("Favorites");
+
+    const created = await client.createCollection({
+      name: "Favorites",
+      symbolName: "star",
+    });
+    expect(created.id).toBe(10);
+  });
+
+  test("throws DaemonConnectionError when fetch rejects", async () => {
+    const stubFetch: FetchLike = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    try {
+      await client.getHealth();
+      expect.unreachable("Expected DaemonConnectionError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(DaemonConnectionError);
+      if (err instanceof DaemonConnectionError) {
+        expect(err._tag).toBe("DaemonConnectionError");
+        expect(err.baseUrl).toBe("http://127.0.0.1:4747");
+      }
+    }
+  });
+
+  test("throws structured ApiError on 400 and 404 daemon error responses", async () => {
+    const stubFetch: FetchLike = async (input) => {
+      if (String(input).includes("/api/books/999")) {
+        return jsonRes(
+          {
+            error: "BookNotFoundError",
+            message: "Book 999 not found",
+            details: { bookId: 999 },
+          },
+          404,
+        );
+      }
+      return jsonRes(
+        {
+          error: "ValidationError",
+          message: "filePath must not be empty",
+          details: { field: "filePath" },
+        },
+        400,
+      );
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+
+    try {
+      await client.getBook(999);
+      expect.unreachable("Expected 404 ApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      if (err instanceof ApiError) {
+        expect(err.status).toBe(404);
+        expect(err.errorTag).toBe("BookNotFoundError");
+        expect(err.message).toBe("Book 999 not found");
+      }
+    }
+
+    try {
+      await client.importBookByPath("");
+      expect.unreachable("Expected 400 ApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      if (err instanceof ApiError) {
+        expect(err.status).toBe(400);
+        expect(err.errorTag).toBe("ValidationError");
+      }
+    }
+  });
+
+  test("throws SchemaDecodeError when 200 payload violates @folio/schema", async () => {
+    const stubFetch: FetchLike = async () =>
+      jsonRes({ ok: true, service: "wrong-service" }, 200);
+
+    const client = new FolioClient({ fetch: stubFetch });
+    try {
+      await client.getHealth();
+      expect.unreachable("Expected SchemaDecodeError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SchemaDecodeError);
+      if (err instanceof SchemaDecodeError) {
+        expect(err._tag).toBe("SchemaDecodeError");
+        expect(err.endpoint).toBe("/health");
+      }
+    }
+  });
+});
