@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "classes": {
+    "NativeFolioEpubView": {
+      "apple": {
+        "implementation": {
+          "className": "HybridFolioEpubView"
+        },
+        "language": "swift"
+      }
+    },
+    "NativeFolioPdfView": {
+      "apple": {
+        "implementation": {
+          "className": "HybridFolioPdfView"
+        },
+        "language": "swift"
+      }
+    }
+  }
+}

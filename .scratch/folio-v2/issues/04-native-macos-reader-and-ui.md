@@ -4,10 +4,10 @@
 
 **Blocked by:** 03: Reading Progress persistence & EPUB/PDF reader serving API
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] App-local NitroUI native module `apps/desktop/Modules/FolioReader` renders PDFs via Apple `PDFKit` (`PDFView`, zoom, page jump, page change callbacks) and EPUBs via sandboxed `WKWebView` (blocking external loads & untrusted scripts while injecting Folio's theme/font-size/scroll-progress bridge)
-- [ ] `FolioClient` exposes `getReadingProgress`, `updateReadingProgress`, `getEpubManifest`, `getFormatFileUrl`, and `getEpubResourceUrl`
-- [ ] `BookInspector` offers "Read EPUB" / "Read PDF" actions when the Book has an EPUB or PDF Book Format
-- [ ] Full-window Reader view provides EPUB chapter TOC drawer, theme (`system`/`light`/`sepia`/`dark`) & font-size controls, PDF zoom/page jump, debounced `ReadingProgress` saving, automatic position restore on reopen, and a "Mark as Finished" prompt at ≥98%
-- [ ] Unit tests, `bun run typecheck`, `bun run macos:prepare`, and `bun run desktop:build` pass
+- [x] App-local NitroUI native module `apps/desktop/Modules/FolioReader` renders PDFs via Apple `PDFKit` (`PDFView`, zoom, page jump, page change callbacks) and EPUBs via sandboxed `WKWebView` (blocking external loads & untrusted scripts while injecting Folio's theme/font-size/scroll-progress bridge)
+- [x] `FolioClient` exposes `getReadingProgress`, `updateReadingProgress`, `getEpubManifest`, `getFormatFileUrl`, and `getEpubResourceUrl`
+- [x] `BookInspector` offers "Read EPUB" / "Read PDF" actions when the Book has an EPUB or PDF Book Format
+- [x] Full-window Reader view provides EPUB chapter TOC drawer, theme (`system`/`light`/`sepia`/`dark`) & font-size controls, PDF zoom/page jump, debounced `ReadingProgress` saving, automatic position restore on reopen, and a "Mark as Finished" prompt at ≥98%
+- [x] Unit tests, `bun run typecheck`, `bun run macos:prepare`, and `bun run desktop:build` pass

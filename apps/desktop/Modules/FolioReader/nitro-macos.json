@@ -1,0 +1,13 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "environment": "bare",
+  "cxxNamespace": ["folioreader"],
+  "apple": {
+    "moduleName": "FolioReader"
+  },
+  "android": {
+    "namespace": ["folioreader"],
+    "cxxLibName": "FolioReader"
+  },
+  "ignorePaths": ["**/node_modules", "**/.build", "**/.swiftpm"]
+}

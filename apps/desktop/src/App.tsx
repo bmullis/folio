@@ -6,6 +6,7 @@ import type {
   CollectionFacet,
   ListHighlightsQueryEncoded,
   MetadataSearchQueryEncoded,
+  ReadingProgress,
   UpdateBookInput,
   UpdateDeviceProfileInput,
 } from "@folio/schema";
@@ -34,6 +35,7 @@ import { KindleSettingsView } from "./components/KindleSettingsView";
 import { LibraryGrid } from "./components/LibraryGrid";
 import { LibraryList } from "./components/LibraryList";
 import { LibrarySidebar } from "./components/LibrarySidebar";
+import { ReaderView } from "./components/ReaderView";
 import { getFolioTheme } from "./components/theme";
 import {
   shouldPollDaemonSupervisor,
@@ -58,6 +60,7 @@ import {
   libraryReducer,
   type SidebarSelection,
 } from "./state/library-state";
+import type { ReaderFormat } from "./state/reader-state";
 
 function isBookSortField(value: string): value is BookSortField {
   return BOOK_SORT_OPTIONS.some((option) => option.id === value);
@@ -107,6 +110,10 @@ export function App() {
   const [collectionDialog, setCollectionDialog] =
     useState<CollectionDialogState>({ mode: "closed" });
   const [showImportBar, setShowImportBar] = useState(false);
+  const [activeReader, setActiveReader] = useState<{
+    readonly book: Book;
+    readonly format: ReaderFormat;
+  } | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [coverRevisions, setCoverRevisions] = useState<
     Readonly<Record<number, number>>
@@ -547,6 +554,61 @@ export function App() {
     [client, refreshFacets],
   );
 
+  const handleOpenReader = useCallback(
+    (book: Book, format: ReaderFormat) => {
+      setShowImportBar(false);
+      setCollectionDialog({ mode: "closed" });
+      dispatchCalibreImportSafe({ type: "CLOSE" });
+      dispatchEnrichmentSafe({ type: "CLOSE" });
+      setActiveReader({ book, format });
+    },
+    [dispatchCalibreImportSafe, dispatchEnrichmentSafe],
+  );
+
+  const handleCloseReader = useCallback(() => {
+    setActiveReader(null);
+    void refreshFacets();
+    setRefreshToken((n) => n + 1);
+  }, [refreshFacets]);
+
+  const handleReaderProgressSaved = useCallback(
+    (progress: ReadingProgress) => {
+      setActiveReader((prev) => {
+        if (prev === null || prev.book.id !== progress.bookId) return prev;
+        const nextStatus =
+          prev.book.readingStatus === "unread"
+            ? "reading"
+            : prev.book.readingStatus;
+        return {
+          ...prev,
+          book: {
+            ...prev.book,
+            readingStatus: nextStatus,
+            readingProgress: progress,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleReaderMarkAsFinished = useCallback(
+    async (bookId: number) => {
+      const updated = await client.updateBook(bookId, {
+        readingStatus: "finished",
+      });
+      dispatch({ type: "BOOK_UPDATED", book: updated });
+      setActiveReader((prev) =>
+        prev !== null && prev.book.id === bookId
+          ? { ...prev, book: updated }
+          : prev,
+      );
+      await refreshFacets();
+      setRefreshToken((n) => n + 1);
+    },
+    [client, refreshFacets],
+  );
+
   const handleSearchMetadata = useCallback(
     async (query: Partial<MetadataSearchQueryEncoded>) => {
       const requestId = ++metadataSearchSeq.current;
@@ -872,6 +934,20 @@ export function App() {
   const highlightsIsPrimaryDefault = !hasOverlayDefaultButton;
   const kindleSettingsIsPrimaryDefault = !hasOverlayDefaultButton;
 
+  if (activeReader !== null) {
+    return (
+      <ReaderView
+        book={activeReader.book}
+        format={activeReader.format}
+        client={client}
+        theme={theme}
+        onClose={handleCloseReader}
+        onProgressSaved={handleReaderProgressSaved}
+        onMarkAsFinished={handleReaderMarkAsFinished}
+      />
+    );
+  }
+
   return (
     <View
       style={{ background: theme.windowBg }}
@@ -1162,6 +1238,7 @@ export function App() {
               onUnsyncFromKindle={handleUnsyncBookFromKindle}
               onOpenKindleSettings={handleOpenKindleSettings}
               onOpenEnrichment={handleOpenEnrichment}
+              onReadBook={handleOpenReader}
               onCreateCollection={handleOpenCreateCollection}
               onClose={handleCloseInspector}
               theme={theme}
