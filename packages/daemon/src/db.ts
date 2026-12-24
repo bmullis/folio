@@ -6,6 +6,7 @@ import {
   Book,
   BookFormat,
   BookNotFoundError,
+  ClippingType,
   Collection,
   CollectionFacet,
   CollectionNotFoundError,
@@ -15,8 +16,11 @@ import {
   DatabaseError,
   DeviceProfile,
   DeviceSync,
+  Highlight,
+  HighlightNotFoundError,
   LibraryFacets,
   ListBooksQuery,
+  type ListHighlightsQuery,
   NonNegativeInt,
   PortNumber,
   Rating,
@@ -149,6 +153,20 @@ const MaxSortOrderRowSchema = Schema.Struct({
 
 const AuthorsOnlyRowSchema = Schema.Struct({
   authors_json: Schema.String,
+});
+
+const HighlightRowSchema = Schema.Struct({
+  id: Schema.Int,
+  book_id: Schema.NullOr(Schema.Int),
+  book_title: Schema.NonEmptyString,
+  author: Schema.NullOr(Schema.String),
+  clipping_type: ClippingType,
+  location: Schema.NullOr(Schema.String),
+  page: Schema.NullOr(Schema.String),
+  added_at: Schema.NullOr(Schema.String),
+  content: Schema.NonEmptyString,
+  fingerprint: Schema.NonEmptyString,
+  created_at: Schema.String,
 });
 
 const AuthorsJsonSchema = Schema.parseJson(Schema.Array(Schema.String));
@@ -337,6 +355,23 @@ export interface MarkBookSyncedInput {
   readonly format: string;
 }
 
+export interface UpsertHighlightItem {
+  readonly bookId: number | null;
+  readonly bookTitle: string;
+  readonly author: string | null;
+  readonly clippingType: ClippingType;
+  readonly location: string | null;
+  readonly page: string | null;
+  readonly addedAt: string | null;
+  readonly content: string;
+  readonly fingerprint: string;
+}
+
+export interface UpsertHighlightsResult {
+  readonly inserted: number;
+  readonly total: number;
+}
+
 export interface LibraryRepoShape {
   readonly runMigrations: () => Effect.Effect<void, DatabaseError>;
   readonly countBooks: () => Effect.Effect<number, DatabaseError>;
@@ -415,6 +450,15 @@ export interface LibraryRepoShape {
     deviceName?: string,
   ) => Effect.Effect<void, BookNotFoundError | DatabaseError>;
   readonly countSyncedBooks: () => Effect.Effect<number, DatabaseError>;
+  readonly upsertHighlights: (
+    items: ReadonlyArray<UpsertHighlightItem>,
+  ) => Effect.Effect<UpsertHighlightsResult, DatabaseError>;
+  readonly listHighlights: (
+    query?: Partial<ListHighlightsQuery>,
+  ) => Effect.Effect<ReadonlyArray<Highlight>, DatabaseError>;
+  readonly deleteHighlight: (
+    id: number,
+  ) => Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError>;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
 }
 
@@ -1861,6 +1905,154 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       return decoded.c;
     });
 
+  const decodeHighlightRow = (
+    raw: unknown,
+    operation: string,
+  ): Effect.Effect<Highlight, DatabaseError> =>
+    Effect.gen(function* () {
+      const row = yield* decodeUnknown(HighlightRowSchema, raw, operation);
+      return yield* decodeUnknown(
+        Highlight,
+        {
+          id: row.id,
+          bookId: row.book_id,
+          bookTitle: row.book_title,
+          author: row.author,
+          clippingType: row.clipping_type,
+          location: row.location,
+          page: row.page,
+          addedAt: row.added_at,
+          content: row.content,
+          fingerprint: row.fingerprint,
+          createdAt: row.created_at,
+        },
+        `${operation}.entity`,
+      );
+    });
+
+  const upsertHighlights = (
+    items: ReadonlyArray<UpsertHighlightItem>,
+  ): Effect.Effect<UpsertHighlightsResult, DatabaseError> =>
+    withTransaction(
+      "upsertHighlights",
+      Effect.gen(function* () {
+        if (items.length === 0) {
+          return { inserted: 0, total: 0 };
+        }
+        const now = new Date().toISOString();
+        let inserted = 0;
+        for (const item of items) {
+          const res = yield* tryDb("upsertHighlights.insert", () =>
+            db.run(
+              `INSERT OR IGNORE INTO highlights (
+                book_id, book_title, author, clipping_type, location,
+                page, added_at, content, fingerprint, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                item.bookId,
+                item.bookTitle,
+                item.author,
+                item.clippingType,
+                item.location,
+                item.page,
+                item.addedAt,
+                item.content,
+                item.fingerprint,
+                now,
+              ],
+            ),
+          );
+          if (res.changes > 0) {
+            inserted += res.changes;
+          }
+        }
+        return { inserted, total: items.length };
+      }),
+    );
+
+  const listHighlights = (
+    query?: Partial<ListHighlightsQuery>,
+  ): Effect.Effect<ReadonlyArray<Highlight>, DatabaseError> =>
+    Effect.gen(function* () {
+      const clauses: string[] = [];
+      const params: Array<string | number> = [];
+
+      if (query?.bookId !== undefined) {
+        clauses.push("book_id = ?");
+        params.push(query.bookId);
+      }
+
+      const trimmedSearch = query?.search?.trim();
+      if (trimmedSearch !== undefined && trimmedSearch.length > 0) {
+        const pattern = `%${escapeLikePattern(trimmedSearch)}%`;
+        clauses.push(
+          "(content LIKE ? ESCAPE '\\' OR book_title LIKE ? ESCAPE '\\' OR COALESCE(author, '') LIKE ? ESCAPE '\\')",
+        );
+        params.push(pattern, pattern, pattern);
+      }
+
+      const rawLimit = query?.limit ?? 500;
+      const limit = Math.max(1, Math.min(2000, Math.trunc(rawLimit)));
+
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+
+      const rawRows = yield* tryDb("listHighlights.select", () =>
+        db
+          .query(
+            `SELECT id, book_id, book_title, author, clipping_type, location,
+                    page, added_at, content, fingerprint, created_at
+             FROM highlights
+             ${whereSql}
+             ORDER BY COALESCE(added_at, created_at) DESC, id DESC
+             LIMIT ?`,
+          )
+          .all(...params, limit),
+      );
+
+      const highlights: Highlight[] = [];
+      for (const raw of rawRows) {
+        const decoded = yield* decodeHighlightRow(raw, "listHighlights.decode");
+        highlights.push(decoded);
+      }
+      return highlights;
+    });
+
+  const deleteHighlight = (
+    id: number,
+  ): Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError> =>
+    withTransaction(
+      "deleteHighlight",
+      Effect.gen(function* () {
+        const raw = yield* tryDb("deleteHighlight.select", () =>
+          db
+            .query(
+              `SELECT id, book_id, book_title, author, clipping_type, location,
+                      page, added_at, content, fingerprint, created_at
+               FROM highlights
+               WHERE id = ?`,
+            )
+            .get(id),
+        );
+        if (raw === null || raw === undefined) {
+          return yield* Effect.fail(
+            new HighlightNotFoundError({
+              highlightId: id,
+              message: `Highlight ${id} not found`,
+            }),
+          );
+        }
+        const existing = yield* decodeHighlightRow(
+          raw,
+          "deleteHighlight.decode",
+        );
+        yield* tryDb("deleteHighlight.delete", () => {
+          db.run("DELETE FROM highlights WHERE id = ?", [id]);
+        });
+        return existing;
+      }),
+    );
+
   const runMigrations = (): Effect.Effect<void, DatabaseError> =>
     tryDb("runMigrations", () => {
       applyPragmasAndMigrations(db);
@@ -1889,6 +2081,9 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     markBookSynced,
     clearBookSynced,
     countSyncedBooks,
+    upsertHighlights,
+    listHighlights,
+    deleteHighlight,
     getFacets,
   };
 }

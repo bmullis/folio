@@ -10,9 +10,12 @@ import {
   CreateCollectionInput,
   DatabaseError,
   ErrorResponse,
+  HighlightNotFoundError,
   ImportBookInput,
+  ImportClippingsInput,
   KindleTransportError,
   ListBooksQuery,
+  ListHighlightsQuery,
   MetadataFetchError,
   MetadataSearchQuery,
   StorageError,
@@ -31,6 +34,7 @@ type RouteError =
   | ValidationError
   | BookNotFoundError
   | CollectionNotFoundError
+  | HighlightNotFoundError
   | MetadataFetchError
   | CalibreMissingError
   | ConversionError
@@ -199,6 +203,23 @@ function parseMetadataSearchQuery(
   if (limit !== null) raw.limit = parseIntParam(limit);
 
   return decodeInput(MetadataSearchQuery, raw);
+}
+
+function parseListHighlightsQuery(
+  searchParams: URLSearchParams,
+): Effect.Effect<ListHighlightsQuery, ValidationError> {
+  const raw: Record<string, unknown> = {};
+
+  const bookId = searchParams.get("bookId");
+  if (bookId !== null) raw.bookId = parseIntParam(bookId);
+
+  const search = searchParams.get("search");
+  if (search !== null) raw.search = search;
+
+  const limit = searchParams.get("limit");
+  if (limit !== null) raw.limit = parseIntParam(limit);
+
+  return decodeInput(ListHighlightsQuery, raw);
 }
 
 function parseMultipartListField<A, I>(
@@ -412,6 +433,51 @@ export function handleRequest(
         }
         const status = yield* library.getDeviceStatus();
         return jsonResponse(status, 200);
+      }
+
+      if (pathname === "/api/highlights/import") {
+        if (method !== "POST") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const rawBody = yield* parseJsonBody(request);
+        const input = yield* decodeInput(ImportClippingsInput, rawBody);
+        const result = yield* library.importClippings(input);
+        return jsonResponse(result, 200);
+      }
+
+      if (pathname === "/api/highlights") {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const query = yield* parseListHighlightsQuery(url.searchParams);
+        const highlights = yield* library.listHighlights(query);
+        return jsonResponse(highlights, 200);
+      }
+
+      const highlightMatch = /^\/api\/highlights\/([^/]+)$/.exec(pathname);
+      const rawHighlightId = highlightMatch?.[1];
+      if (rawHighlightId !== undefined) {
+        if (method !== "DELETE") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const highlightId = yield* parsePositiveIntId(
+          rawHighlightId,
+          "highlight",
+        );
+        const deleted = yield* library.deleteHighlight(highlightId);
+        return jsonResponse(deleted, 200);
       }
 
       if (pathname === "/api/books") {
@@ -657,6 +723,12 @@ export function handleRequest(
         Effect.succeed(
           errorResponse(404, err._tag, err.message, {
             collectionId: err.collectionId,
+          }),
+        ),
+      HighlightNotFoundError: (err) =>
+        Effect.succeed(
+          errorResponse(404, err._tag, err.message, {
+            highlightId: err.highlightId,
           }),
         ),
       MetadataFetchError: (err) =>

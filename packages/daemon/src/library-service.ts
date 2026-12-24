@@ -17,10 +17,15 @@ import {
   type CreateCollectionInputEncoded,
   type DeviceProfile,
   type HealthResponse,
+  type Highlight,
+  type HighlightNotFoundError,
   type ImportBookResponse,
+  type ImportClippingsInput,
+  type ImportClippingsResult,
   type KindleTransportError,
   type LibraryFacets,
   type ListBooksQuery,
+  type ListHighlightsQuery,
   type MetadataCandidate,
   type MetadataFetchError,
   type MetadataSearchQuery,
@@ -32,6 +37,7 @@ import {
   type UpdateDeviceProfileInput,
 } from "@folio/schema";
 import { CalibreConverter } from "./calibre-converter";
+import { matchClippingToBookId, parseMyClippings } from "./clippings";
 import { DEFAULT_DEVICE_PROFILE } from "./config";
 import { LibraryRepo } from "./db";
 import { EpubExtractor } from "./epub";
@@ -168,6 +174,18 @@ export interface LibraryServiceShape {
     Book,
     BookNotFoundError | KindleTransportError | DatabaseError
   >;
+  readonly importClippings: (
+    input: ImportClippingsInput,
+  ) => Effect.Effect<
+    ImportClippingsResult,
+    ValidationError | KindleTransportError | DatabaseError
+  >;
+  readonly listHighlights: (
+    query?: Partial<ListHighlightsQuery>,
+  ) => Effect.Effect<ReadonlyArray<Highlight>, DatabaseError>;
+  readonly deleteHighlight: (
+    id: number,
+  ) => Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError>;
 }
 
 export class LibraryService extends Context.Tag(
@@ -688,6 +706,80 @@ export function makeLibraryServiceLayer(
           return yield* repo.getBook(book.id);
         });
 
+      const loadAllBooksForMatching = (): Effect.Effect<
+        ReadonlyArray<Book>,
+        DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const pageSize = 2000;
+          const all: Book[] = [];
+          let offset = 0;
+          while (true) {
+            const page = yield* repo.listBooks({ limit: pageSize, offset });
+            all.push(...page);
+            if (page.length < pageSize) {
+              break;
+            }
+            offset += pageSize;
+          }
+          return all;
+        });
+
+      const importClippings = (
+        input: ImportClippingsInput,
+      ): Effect.Effect<
+        ImportClippingsResult,
+        ValidationError | KindleTransportError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          let rawText: string;
+          if (input.source === "device") {
+            const profile = yield* getDeviceProfile();
+            rawText = yield* kindleTransport.readClippings(profile);
+          } else {
+            if (
+              input.rawText === undefined ||
+              input.rawText.trim().length === 0
+            ) {
+              return yield* Effect.fail(
+                new ValidationError({
+                  message: "rawText is required when source is 'text'",
+                  field: "rawText",
+                }),
+              );
+            }
+            rawText = input.rawText;
+          }
+
+          const parsed = parseMyClippings(rawText);
+          if (parsed.length === 0) {
+            return { inserted: 0, total: 0, linked: 0 };
+          }
+
+          const books = yield* loadAllBooksForMatching();
+          let linked = 0;
+          const items = parsed.map((clipping) => {
+            const bookId = matchClippingToBookId(clipping, books);
+            if (bookId !== null) {
+              linked += 1;
+            }
+            return {
+              bookId,
+              bookTitle: clipping.bookTitle,
+              author: clipping.author,
+              clippingType: clipping.clippingType,
+              location: clipping.location,
+              page: clipping.page,
+              addedAt: clipping.addedAt,
+              content: clipping.content,
+              fingerprint: clipping.fingerprint,
+            };
+          });
+
+          const { inserted, total } = yield* repo.upsertHighlights(items);
+          return { inserted, total, linked };
+        });
+
       return {
         listBooks: (query) => repo.listBooks(query),
         getBook: (id) => repo.getBook(id),
@@ -728,6 +820,9 @@ export function makeLibraryServiceLayer(
         getDeviceStatus,
         syncBookToKindle,
         unsyncBookFromKindle,
+        importClippings,
+        listHighlights: (query) => repo.listHighlights(query),
+        deleteHighlight: (id) => repo.deleteHighlight(id),
       };
     }),
   );
