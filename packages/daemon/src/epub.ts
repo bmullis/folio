@@ -38,10 +38,18 @@ export interface EpubExtractorShape {
   readonly extractFromFile: (
     filePath: string,
   ) => Effect.Effect<ExtractedBookMetadata>;
+  readonly extractManifestFromBytes: (
+    bytes: Uint8Array,
+    bookId: number,
+  ) => Effect.Effect<EpubManifest, ValidationError>;
   readonly extractManifest: (
     filePath: string,
     bookId: number,
   ) => Effect.Effect<EpubManifest, StorageError | ValidationError>;
+  readonly readResourceFromBytes: (
+    bytes: Uint8Array,
+    resourcePath: string,
+  ) => Effect.Effect<EpubResourceData | null, ValidationError>;
   readonly readResource: (
     filePath: string,
     resourcePath: string,
@@ -653,6 +661,30 @@ export function extractEpubManifestFromBytes(
   });
 }
 
+export function readEpubResourceFromBytes(
+  bytes: Uint8Array,
+  resourcePath: string,
+): Effect.Effect<EpubResourceData | null, ValidationError> {
+  return Effect.gen(function* () {
+    const normalizedPath = yield* normalizeEpubResourcePath(resourcePath);
+    const files = yield* Effect.try({
+      try: () => unzipSync(bytes),
+      catch: (cause) =>
+        new ValidationError({
+          message: `Invalid EPUB archive: ${cause instanceof Error ? cause.message : String(cause)}`,
+        }),
+    });
+    const entry = lookupZipEntry(files, normalizedPath);
+    if (entry === undefined) {
+      return null;
+    }
+    return {
+      bytes: entry,
+      contentType: epubResourceContentType(normalizedPath),
+    };
+  });
+}
+
 function readEpubFileBytes(
   filePath: string,
 ): Effect.Effect<Uint8Array, StorageError> {
@@ -687,29 +719,23 @@ export const EpubExtractorLive: Layer.Layer<EpubExtractor> = Layer.succeed(
         },
         catch: () => fallbackFromFilename(filePath),
       }).pipe(Effect.catchAll((fallback) => Effect.succeed(fallback))),
+    extractManifestFromBytes: (bytes, bookId) =>
+      extractEpubManifestFromBytes(bytes, bookId),
     extractManifest: (filePath, bookId) =>
       readEpubFileBytes(filePath).pipe(
         Effect.flatMap((bytes) => extractEpubManifestFromBytes(bytes, bookId)),
       ),
+    readResourceFromBytes: (bytes, resourcePath) =>
+      readEpubResourceFromBytes(bytes, resourcePath),
     readResource: (filePath, resourcePath) =>
-      Effect.gen(function* () {
-        const normalizedPath = yield* normalizeEpubResourcePath(resourcePath);
-        const bytes = yield* readEpubFileBytes(filePath);
-        const files = yield* Effect.try({
-          try: () => unzipSync(bytes),
-          catch: (cause) =>
-            new ValidationError({
-              message: `Invalid EPUB archive: ${cause instanceof Error ? cause.message : String(cause)}`,
-            }),
-        });
-        const entry = lookupZipEntry(files, normalizedPath);
-        if (entry === undefined) {
-          return null;
-        }
-        return {
-          bytes: entry,
-          contentType: epubResourceContentType(normalizedPath),
-        };
-      }),
+      normalizeEpubResourcePath(resourcePath).pipe(
+        Effect.flatMap((normalizedPath) =>
+          readEpubFileBytes(filePath).pipe(
+            Effect.flatMap((bytes) =>
+              readEpubResourceFromBytes(bytes, normalizedPath),
+            ),
+          ),
+        ),
+      ),
   },
 );

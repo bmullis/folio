@@ -654,6 +654,7 @@ export function handleRequest(
             "content-type": formatFile.contentType,
             "content-disposition": "inline",
             "content-length": String(formatFile.sizeBytes),
+            "x-content-type-options": "nosniff",
           },
         });
       }
@@ -711,6 +712,9 @@ export function handleRequest(
           status: 200,
           headers: {
             "content-type": resource.contentType,
+            "x-content-type-options": "nosniff",
+            "content-security-policy":
+              "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'",
           },
         });
       }

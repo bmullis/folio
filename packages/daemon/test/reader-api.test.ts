@@ -445,6 +445,7 @@ describe("Reading Progress & Reader Serving API", () => {
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
     expect(pdfRes.headers.get("content-disposition")).toBe("inline");
+    expect(pdfRes.headers.get("x-content-type-options")).toBe("nosniff");
     expect(pdfRes.headers.get("content-length")).toBe(
       String(MINIMAL_PDF.byteLength),
     );
@@ -614,6 +615,10 @@ describe("Reading Progress & Reader Serving API", () => {
     expect(ch1Res.headers.get("content-type")).toBe(
       "application/xhtml+xml; charset=utf-8",
     );
+    expect(ch1Res.headers.get("x-content-type-options")).toBe("nosniff");
+    const csp = ch1Res.headers.get("content-security-policy");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'none'");
     expect(await ch1Res.text()).toBe(CHAPTER_1_XHTML);
 
     const cssRes = await ctx.router.handle(
@@ -697,5 +702,50 @@ describe("Reading Progress & Reader Serving API", () => {
         }
       }
     }
+
+    // Confinement: external or traversal EPUB filePath is blocked for both manifest and resource
+    const externalEpubPath = path.join(ctx.tempDir, "outside.epub");
+    fs.writeFileSync(externalEpubPath, buildEpub3Fixture());
+    ctx.db.run(
+      "UPDATE book_formats SET file_path = ? WHERE book_id = ? AND format = 'epub'",
+      [externalEpubPath, epub3Book.id],
+    );
+    expect(
+      (
+        await ctx.router.handle(
+          req(`/api/books/${epub3Book.id}/epub/manifest`),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await ctx.router.handle(
+          req(
+            `/api/books/${epub3Book.id}/epub/resource/OEBPS/chapters/ch1.xhtml`,
+          ),
+        )
+      ).status,
+    ).toBe(404);
+
+    ctx.db.run(
+      "UPDATE book_formats SET file_path = ? WHERE book_id = ? AND format = 'epub'",
+      ["../outside.epub", epub3Book.id],
+    );
+    expect(
+      (
+        await ctx.router.handle(
+          req(`/api/books/${epub3Book.id}/epub/manifest`),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await ctx.router.handle(
+          req(
+            `/api/books/${epub3Book.id}/epub/resource/OEBPS/chapters/ch1.xhtml`,
+          ),
+        )
+      ).status,
+    ).toBe(404);
   });
 });

@@ -340,8 +340,8 @@ export function makeLibraryServiceLayer(
           if (confined === null) {
             return null;
           }
-          return yield* epubExtractor.extractManifest(
-            epubFormat.filePath,
+          return yield* epubExtractor.extractManifestFromBytes(
+            confined.bytes,
             book.id,
           );
         });
@@ -365,8 +365,8 @@ export function makeLibraryServiceLayer(
           if (confined === null) {
             return null;
           }
-          return yield* epubExtractor.readResource(
-            epubFormat.filePath,
+          return yield* epubExtractor.readResourceFromBytes(
+            confined.bytes,
             resourcePath,
           );
         });
