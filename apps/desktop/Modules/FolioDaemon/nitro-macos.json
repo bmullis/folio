@@ -1,0 +1,13 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "environment": "bare",
+  "cxxNamespace": ["foliodaemon"],
+  "apple": {
+    "moduleName": "FolioDaemon"
+  },
+  "android": {
+    "namespace": ["foliodaemon"],
+    "cxxLibName": "FolioDaemon"
+  },
+  "ignorePaths": ["**/node_modules", "**/.build", "**/.swiftpm"]
+}

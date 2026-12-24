@@ -6,7 +6,8 @@
   "workspaces": [
     "packages/schema",
     "packages/daemon",
-    "apps/desktop"
+    "apps/desktop",
+    "apps/desktop/Modules/*"
   ],
   "scripts": {
     "daemon": "bun --cwd packages/daemon run dev",

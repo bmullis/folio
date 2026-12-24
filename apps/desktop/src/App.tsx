@@ -35,6 +35,11 @@ import { LibraryList } from "./components/LibraryList";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { getFolioTheme } from "./components/theme";
 import {
+  shouldPollDaemonSupervisor,
+  type DaemonSupervisorStatus,
+} from "./native/daemon-supervisor";
+import { createNativeDaemonSupervisorBridge } from "./native/daemon-supervisor-native";
+import {
   createInitialEnrichmentState,
   enrichmentReducer,
   type CollectionDialogState,
@@ -70,12 +75,20 @@ export function App() {
   const colorScheme = useColorScheme();
   const theme = useMemo(() => getFolioTheme(colorScheme), [colorScheme]);
   const client = useMemo(() => new FolioClient(), []);
+  const daemonSupervisor = useMemo(
+    () => createNativeDaemonSupervisorBridge(),
+    [],
+  );
+  const bridgeAvailable = daemonSupervisor.isAvailable();
 
   const [state, dispatch] = useReducer(
     libraryReducer,
     undefined,
     createInitialLibraryState,
   );
+  const [supervisorStatus, setSupervisorStatus] =
+    useState<DaemonSupervisorStatus | null>(null);
+  const [isRestartingDaemon, setIsRestartingDaemon] = useState(false);
   const [enrichmentState, dispatchEnrichment] = useReducer(
     enrichmentReducer,
     undefined,
@@ -130,6 +143,55 @@ export function App() {
   useEffect(() => {
     void checkHealthAndFacets();
   }, [checkHealthAndFacets]);
+
+  const shouldPollSupervisor = shouldPollDaemonSupervisor(
+    state.connectionState,
+    supervisorStatus,
+    bridgeAvailable,
+  );
+
+  useEffect(() => {
+    if (!shouldPollSupervisor) {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async (): Promise<void> => {
+      const next = await daemonSupervisor.getDaemonStatus();
+      if (cancelled || next === null) return;
+      setSupervisorStatus(next);
+      if (next.state === "running" || next.state === "external") {
+        void checkHealthAndFacets();
+      }
+    };
+
+    void poll();
+    const interval = setInterval(() => {
+      void poll();
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [shouldPollSupervisor, daemonSupervisor, checkHealthAndFacets]);
+
+  const handleRestartDaemon = useCallback(async () => {
+    if (!bridgeAvailable) {
+      await checkHealthAndFacets();
+      return;
+    }
+    setIsRestartingDaemon(true);
+    try {
+      const next = await daemonSupervisor.restartDaemon();
+      if (next !== null) {
+        setSupervisorStatus(next);
+      }
+      await checkHealthAndFacets();
+    } finally {
+      setIsRestartingDaemon(false);
+    }
+  }, [bridgeAvailable, daemonSupervisor, checkHealthAndFacets]);
 
   const booksQuery = useMemo(
     () =>
@@ -774,8 +836,14 @@ export function App() {
       <ConnectionBanner
         connectionState={state.connectionState}
         errorMessage={state.connectionError}
+        supervisorStatus={supervisorStatus}
+        bridgeAvailable={bridgeAvailable}
+        isRestarting={isRestartingDaemon}
         onRetry={() => {
           void checkHealthAndFacets();
+        }}
+        onRestartDaemon={() => {
+          void handleRestartDaemon();
         }}
         theme={theme}
       />
