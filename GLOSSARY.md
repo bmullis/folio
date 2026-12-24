@@ -26,6 +26,14 @@ _Avoid_: Thumbnail, artwork, jacket
 The user's reading state for a **Book**: `unread`, `reading`, or `finished`.
 _Avoid_: Progress state, read state
 
+**Reading Progress**:
+The persisted reading position for a **Book** in the built-in reader, recording the active **Book Format**, format-specific locator (EPUB chapter href + scroll ratio or 1-based PDF page), percentage (`0`–`100`), and last-read timestamp.
+_Avoid_: Bookmark, position, cursor
+
+**Calibre Import Preview**:
+The read-only dry-run summary produced from an existing Calibre `metadata.db` showing discoverable **Books**, **Book Formats**, and SHA-256 duplicates before copying files into the **Library**.
+_Avoid_: Migration plan, scan report
+
 **Tag**:
 A case-insensitive label applied to one or more **Books** for free-form categorization and filtering.
 _Avoid_: Label, category, keyword
