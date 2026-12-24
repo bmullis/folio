@@ -1,4 +1,5 @@
 import { Layer } from "effect";
+import type { DatabaseError } from "@folio/schema";
 import packageJson from "../package.json";
 import { makeCalibreConverterLayer } from "./calibre-converter";
 import {
@@ -11,7 +12,7 @@ import { EpubExtractorLive } from "./epub";
 import { makeFileStorageLayer } from "./file-storage";
 import { createRouter, type HttpRouter } from "./http-router";
 import { makeKindleTransportLayer } from "./kindle-transport";
-import { makeLibraryServiceLayer } from "./library-service";
+import { LibraryService, makeLibraryServiceLayer } from "./library-service";
 import { MetadataFetcherLive } from "./metadata-fetch";
 
 export interface RunningDaemon {
@@ -21,11 +22,9 @@ export interface RunningDaemon {
   readonly stop: () => Promise<void>;
 }
 
-export function startDaemon(
-  overrides: Partial<FolioConfig> = {},
-): RunningDaemon {
-  const config = loadConfig(overrides);
-
+export function makeLiveLibraryServiceLayer(
+  config: FolioConfig,
+): Layer.Layer<LibraryService, DatabaseError> {
   const repoLayer = makeLibraryRepoLayer(config.dbPath);
   const storageLayer = makeFileStorageLayer({
     booksDir: config.booksDir,
@@ -39,7 +38,8 @@ export function startDaemon(
   const transportLayer = makeKindleTransportLayer(
     config.sshPassword !== undefined ? { sshPassword: config.sshPassword } : {},
   );
-  const serviceLayer = makeLibraryServiceLayer({
+
+  return makeLibraryServiceLayer({
     dataDir: config.dataDir,
     version: packageJson.version,
     defaultDeviceProfile: defaultDeviceProfileFromConfig(config),
@@ -55,7 +55,13 @@ export function startDaemon(
       ),
     ),
   );
+}
 
+export function startDaemon(
+  overrides: Partial<FolioConfig> = {},
+): RunningDaemon {
+  const config = loadConfig(overrides);
+  const serviceLayer = makeLiveLibraryServiceLayer(config);
   const router = createRouter(serviceLayer);
 
   const server = Bun.serve({

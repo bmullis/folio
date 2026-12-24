@@ -1,0 +1,695 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type CallToolResult,
+  type Tool,
+} from "@modelcontextprotocol/sdk/types.js";
+import {
+  Effect,
+  JSONSchema,
+  Layer,
+  ManagedRuntime,
+  ParseResult,
+  Schema,
+} from "effect";
+import {
+  Book,
+  BookNotFoundError,
+  CalibreMissingError,
+  Collection,
+  CollectionNotFoundError,
+  ConversionError,
+  DatabaseError,
+  HighlightNotFoundError,
+  KindleTransportError,
+  LibraryFacets,
+  ListBooksQuery,
+  ListHighlightsQuery,
+  McpEmptyInput,
+  McpGetBookInput,
+  McpListBooksOutput,
+  McpListCollectionsOutput,
+  McpListHighlightsOutput,
+  McpManageCollectionInput,
+  McpSearchMetadataOutput,
+  McpSyncBookInput,
+  McpUpdateBookInput,
+  MetadataFetchError,
+  MetadataSearchQuery,
+  StorageError,
+  SyncStatus,
+  ValidationError,
+  type ErrorResponse,
+  type UpdateBookInput,
+  type UpdateCollectionInput,
+} from "@folio/schema";
+import packageJson from "../package.json";
+import { LibraryService } from "./library-service";
+
+type ToolExecutionError =
+  | ValidationError
+  | BookNotFoundError
+  | CollectionNotFoundError
+  | HighlightNotFoundError
+  | MetadataFetchError
+  | CalibreMissingError
+  | ConversionError
+  | KindleTransportError
+  | StorageError
+  | DatabaseError;
+
+export interface FolioMcpServerOptions {
+  readonly version?: string;
+}
+
+export interface FolioMcpServer {
+  readonly server: Server;
+  readonly connect: (transport: Transport) => Promise<void>;
+  readonly close: () => Promise<void>;
+  readonly dispose: () => Promise<void>;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function extractPropertiesMap(
+  value: unknown,
+): Record<string, object> | undefined {
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  const properties: Record<string, object> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (isPlainRecord(entry)) {
+      properties[key] = entry;
+    }
+  }
+  return properties;
+}
+
+function toToolObjectSchema<A, I>(
+  schema: Schema.Schema<A, I>,
+): Tool["inputSchema"] {
+  const generated: unknown = JSONSchema.make(schema);
+  if (!isPlainRecord(generated) || generated["type"] !== "object") {
+    throw new Error("MCP tool schema must generate a JSON Schema object");
+  }
+
+  const properties = extractPropertiesMap(generated["properties"]);
+  const required = isStringArray(generated["required"])
+    ? generated["required"]
+    : undefined;
+  const defs = isPlainRecord(generated["$defs"])
+    ? generated["$defs"]
+    : undefined;
+  const additionalProperties =
+    typeof generated["additionalProperties"] === "boolean"
+      ? generated["additionalProperties"]
+      : undefined;
+
+  return {
+    type: "object",
+    ...(properties !== undefined ? { properties } : {}),
+    ...(required !== undefined ? { required } : {}),
+    ...(defs !== undefined ? { $defs: defs } : {}),
+    ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+  };
+}
+
+function decodeToolArgs<A, I>(
+  schema: Schema.Schema<A, I>,
+  rawArgs: unknown,
+): Effect.Effect<A, ValidationError> {
+  const normalized = rawArgs === undefined ? {} : rawArgs;
+  return Schema.decodeUnknown(schema)(normalized, {
+    onExcessProperty: "error",
+  }).pipe(
+    Effect.mapError(
+      (err) =>
+        new ValidationError({
+          message: ParseResult.TreeFormatter.formatErrorSync(err),
+        }),
+    ),
+  );
+}
+
+function encodeToolSuccess<A, I>(
+  schema: Schema.Schema<A, I>,
+  value: A,
+): Effect.Effect<CallToolResult, ValidationError> {
+  return Schema.encode(schema)(value).pipe(
+    Effect.mapError(
+      (err) =>
+        new ValidationError({
+          message: `Failed to encode MCP tool output: ${ParseResult.TreeFormatter.formatErrorSync(err)}`,
+        }),
+    ),
+    Effect.map((encoded): CallToolResult => {
+      const text = JSON.stringify(encoded, null, 2);
+      if (isPlainRecord(encoded)) {
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: encoded,
+        };
+      }
+      return {
+        content: [{ type: "text", text }],
+      };
+    }),
+  );
+}
+
+function toolErrorResult(
+  error: string,
+  message: string,
+  details?: unknown,
+): CallToolResult {
+  const payload: ErrorResponse =
+    details !== undefined ? { error, message, details } : { error, message };
+  return {
+    isError: true,
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+  };
+}
+
+interface ToolDefinition {
+  readonly spec: Tool;
+  readonly execute: (
+    rawArgs: unknown,
+  ) => Effect.Effect<CallToolResult, ToolExecutionError, LibraryService>;
+}
+
+function makeToolDefinitions(): ReadonlyArray<ToolDefinition> {
+  return [
+    {
+      spec: {
+        name: "folio_get_facets",
+        description:
+          "Get Library Facets summary including Book counts by Reading Status, synced count, Highlights count, Collections, authors, series, and Tags.",
+        inputSchema: toToolObjectSchema(McpEmptyInput),
+        outputSchema: toToolObjectSchema(LibraryFacets),
+        annotations: {
+          title: "Get Library Facets",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          yield* decodeToolArgs(McpEmptyInput, rawArgs);
+          const library = yield* LibraryService;
+          const facets = yield* library.getFacets();
+          return yield* encodeToolSuccess(LibraryFacets, facets);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_list_books",
+        description:
+          "List, search (FTS5 across title, authors, series, description, Tags, ISBN), filter, and sort Books in the Library.",
+        inputSchema: toToolObjectSchema(ListBooksQuery),
+        outputSchema: toToolObjectSchema(McpListBooksOutput),
+        annotations: {
+          title: "List and Search Books",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const query = yield* decodeToolArgs(ListBooksQuery, rawArgs);
+          const library = yield* LibraryService;
+          const books = yield* library.listBooks(query);
+          return yield* encodeToolSuccess(McpListBooksOutput, {
+            books,
+            count: books.length,
+          });
+        }),
+    },
+    {
+      spec: {
+        name: "folio_get_book",
+        description:
+          "Get full details for a single Book by ID, including metadata, Tags, Collections, Book Formats, and Kindle Device Sync status.",
+        inputSchema: toToolObjectSchema(McpGetBookInput),
+        outputSchema: toToolObjectSchema(Book),
+        annotations: {
+          title: "Get Book Details",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpGetBookInput, rawArgs);
+          const library = yield* LibraryService;
+          const book = yield* library.getBook(input.bookId);
+          return yield* encodeToolSuccess(Book, book);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_update_book",
+        description:
+          "Update a Book's metadata, Reading Status, rating, Tags (replace with tags, or addTags/removeTags), or Collection memberships.",
+        inputSchema: toToolObjectSchema(McpUpdateBookInput),
+        outputSchema: toToolObjectSchema(Book),
+        annotations: {
+          title: "Update Book",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpUpdateBookInput, rawArgs);
+          const { bookId, ...rest } = input;
+          const updatePayload: UpdateBookInput = rest;
+          const library = yield* LibraryService;
+          const updated = yield* library.updateBook(bookId, updatePayload);
+          return yield* encodeToolSuccess(Book, updated);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_list_collections",
+        description:
+          "List all Collections in the Library with their SF Symbol icons, Book counts, and ordered Book IDs.",
+        inputSchema: toToolObjectSchema(McpEmptyInput),
+        outputSchema: toToolObjectSchema(McpListCollectionsOutput),
+        annotations: {
+          title: "List Collections",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          yield* decodeToolArgs(McpEmptyInput, rawArgs);
+          const library = yield* LibraryService;
+          const collections = yield* library.listCollections();
+          return yield* encodeToolSuccess(McpListCollectionsOutput, {
+            collections,
+            count: collections.length,
+          });
+        }),
+    },
+    {
+      spec: {
+        name: "folio_manage_collection",
+        description:
+          "Create, rename, or delete a Collection, or add, remove, or reorder Books in a Collection.",
+        inputSchema: toToolObjectSchema(McpManageCollectionInput),
+        outputSchema: toToolObjectSchema(Collection),
+        annotations: {
+          title: "Manage Collection",
+          readOnlyHint: false,
+          destructiveHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(
+            McpManageCollectionInput,
+            rawArgs,
+          );
+          const library = yield* LibraryService;
+
+          if (input.action === "create") {
+            if (input.name === undefined) {
+              return yield* Effect.fail(
+                new ValidationError({
+                  message: 'Field "name" is required for action "create"',
+                  field: "name",
+                }),
+              );
+            }
+            const created = yield* library.createCollection({
+              name: input.name,
+              ...(input.symbolName !== undefined
+                ? { symbolName: input.symbolName }
+                : {}),
+            });
+            return yield* encodeToolSuccess(Collection, created);
+          }
+
+          if (input.collectionId === undefined) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Field "collectionId" is required for action "${input.action}"`,
+                field: "collectionId",
+              }),
+            );
+          }
+
+          if (input.action === "rename") {
+            if (input.name === undefined && input.symbolName === undefined) {
+              return yield* Effect.fail(
+                new ValidationError({
+                  message:
+                    'At least one of "name" or "symbolName" is required for action "rename"',
+                  field: "name",
+                }),
+              );
+            }
+            const updatePayload: UpdateCollectionInput = {
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(input.symbolName !== undefined
+                ? { symbolName: input.symbolName }
+                : {}),
+            };
+            const updated = yield* library.updateCollection(
+              input.collectionId,
+              updatePayload,
+            );
+            return yield* encodeToolSuccess(Collection, updated);
+          }
+
+          if (input.action === "delete") {
+            const deleted = yield* library.deleteCollection(input.collectionId);
+            return yield* encodeToolSuccess(Collection, deleted);
+          }
+
+          if (input.bookIds === undefined) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Field "bookIds" is required for action "${input.action}"`,
+                field: "bookIds",
+              }),
+            );
+          }
+
+          if (input.action === "add_books") {
+            const updated = yield* library.addBooksToCollection(
+              input.collectionId,
+              input.bookIds,
+            );
+            return yield* encodeToolSuccess(Collection, updated);
+          }
+
+          if (input.action === "remove_books") {
+            const updated = yield* library.removeBooksFromCollection(
+              input.collectionId,
+              input.bookIds,
+            );
+            return yield* encodeToolSuccess(Collection, updated);
+          }
+
+          const reordered = yield* library.setCollectionBooks(
+            input.collectionId,
+            input.bookIds,
+          );
+          return yield* encodeToolSuccess(Collection, reordered);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_search_metadata",
+        description:
+          "Search Open Library and Google Books for Metadata Candidates by title, author, or ISBN.",
+        inputSchema: toToolObjectSchema(MetadataSearchQuery),
+        outputSchema: toToolObjectSchema(McpSearchMetadataOutput),
+        annotations: {
+          title: "Search Online Metadata",
+          readOnlyHint: true,
+          openWorldHint: true,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const query = yield* decodeToolArgs(MetadataSearchQuery, rawArgs);
+          const library = yield* LibraryService;
+          const candidates = yield* library.searchMetadata(query);
+          return yield* encodeToolSuccess(McpSearchMetadataOutput, {
+            candidates,
+            count: candidates.length,
+          });
+        }),
+    },
+    {
+      spec: {
+        name: "folio_list_highlights",
+        description:
+          "List or search imported Kindle Highlights, optionally filtered by Book ID or search query.",
+        inputSchema: toToolObjectSchema(ListHighlightsQuery),
+        outputSchema: toToolObjectSchema(McpListHighlightsOutput),
+        annotations: {
+          title: "List Kindle Highlights",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const query = yield* decodeToolArgs(ListHighlightsQuery, rawArgs);
+          const library = yield* LibraryService;
+          const highlights = yield* library.listHighlights(query);
+          return yield* encodeToolSuccess(McpListHighlightsOutput, {
+            highlights,
+            count: highlights.length,
+          });
+        }),
+    },
+    {
+      spec: {
+        name: "folio_device_status",
+        description:
+          "Check Kindle reachability, active Transport (usb or ssh), Calibre availability, and synced Book count.",
+        inputSchema: toToolObjectSchema(McpEmptyInput),
+        outputSchema: toToolObjectSchema(SyncStatus),
+        annotations: {
+          title: "Check Kindle Device Status",
+          readOnlyHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          yield* decodeToolArgs(McpEmptyInput, rawArgs);
+          const library = yield* LibraryService;
+          const status = yield* library.getDeviceStatus();
+          return yield* encodeToolSuccess(SyncStatus, status);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_sync_book",
+        description:
+          "Sync a Book to the configured Kindle (converting EPUB to cached AZW3 when needed) or unsync a synced Book from the Kindle.",
+        inputSchema: toToolObjectSchema(McpSyncBookInput),
+        outputSchema: toToolObjectSchema(Book),
+        annotations: {
+          title: "Sync or Unsync Book on Kindle",
+          readOnlyHint: false,
+          destructiveHint: false,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpSyncBookInput, rawArgs);
+          const library = yield* LibraryService;
+
+          if (input.action === "unsync") {
+            const unsynced = yield* library.unsyncBookFromKindle(input.bookId);
+            return yield* encodeToolSuccess(Book, unsynced);
+          }
+
+          const syncOptions = {
+            ...(input.transport !== undefined
+              ? { transport: input.transport }
+              : {}),
+            ...(input.format !== undefined ? { format: input.format } : {}),
+          };
+          const synced = yield* library.syncBookToKindle(
+            input.bookId,
+            syncOptions,
+          );
+          return yield* encodeToolSuccess(Book, synced);
+        }),
+    },
+  ];
+}
+
+function handleToolError(
+  effect: Effect.Effect<CallToolResult, ToolExecutionError, LibraryService>,
+): Effect.Effect<CallToolResult, never, LibraryService> {
+  return effect.pipe(
+    Effect.catchTags({
+      ValidationError: (err) =>
+        Effect.succeed(
+          toolErrorResult(
+            err._tag,
+            err.message,
+            err.field !== undefined ? { field: err.field } : undefined,
+          ),
+        ),
+      BookNotFoundError: (err) =>
+        Effect.succeed(
+          toolErrorResult(err._tag, err.message, { bookId: err.bookId }),
+        ),
+      CollectionNotFoundError: (err) =>
+        Effect.succeed(
+          toolErrorResult(err._tag, err.message, {
+            collectionId: err.collectionId,
+          }),
+        ),
+      HighlightNotFoundError: (err) =>
+        Effect.succeed(
+          toolErrorResult(err._tag, err.message, {
+            highlightId: err.highlightId,
+          }),
+        ),
+      MetadataFetchError: (err) =>
+        Effect.succeed(
+          toolErrorResult(
+            err._tag,
+            err.message,
+            err.provider !== undefined ? { provider: err.provider } : undefined,
+          ),
+        ),
+      CalibreMissingError: (err) =>
+        Effect.succeed(
+          toolErrorResult(
+            err._tag,
+            err.message,
+            err.searchedPaths !== undefined
+              ? { searchedPaths: err.searchedPaths }
+              : undefined,
+          ),
+        ),
+      ConversionError: (err) =>
+        Effect.succeed(
+          toolErrorResult(err._tag, err.message, {
+            sourceFormat: err.sourceFormat,
+            targetFormat: err.targetFormat,
+          }),
+        ),
+      KindleTransportError: (err) =>
+        Effect.succeed(
+          toolErrorResult(
+            err._tag,
+            err.message,
+            err.transport !== undefined
+              ? { transport: err.transport }
+              : undefined,
+          ),
+        ),
+      StorageError: (err) =>
+        Effect.succeed(
+          toolErrorResult(
+            err._tag,
+            err.message,
+            err.path !== undefined ? { path: err.path } : undefined,
+          ),
+        ),
+      DatabaseError: (err) =>
+        Effect.succeed(
+          toolErrorResult(
+            err._tag,
+            err.message,
+            err.operation !== undefined
+              ? { operation: err.operation }
+              : undefined,
+          ),
+        ),
+    }),
+    Effect.catchAllDefect((defect) =>
+      Effect.succeed(
+        toolErrorResult(
+          "InternalServerError",
+          defect instanceof Error ? defect.message : String(defect),
+        ),
+      ),
+    ),
+  );
+}
+
+export function createFolioMcpServer<E>(
+  layer: Layer.Layer<LibraryService, E>,
+  options: FolioMcpServerOptions = {},
+): FolioMcpServer {
+  const runtime = ManagedRuntime.make(layer);
+  const tools = makeToolDefinitions();
+  const toolMap = new Map<string, ToolDefinition>(
+    tools.map((tool) => [tool.spec.name, tool]),
+  );
+
+  const server = new Server(
+    {
+      name: "folio",
+      version: options.version ?? packageJson.version,
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+      instructions:
+        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, search and update Books, curate Collections, search online Metadata Candidates, browse Kindle Highlights, and sync Books to a Kindle.",
+    },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: tools.map((tool) => tool.spec),
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const tool = toolMap.get(request.params.name);
+    if (tool === undefined) {
+      return toolErrorResult(
+        "UnknownToolError",
+        `Unknown tool: "${request.params.name}"`,
+      );
+    }
+
+    return runtime
+      .runPromise(handleToolError(tool.execute(request.params.arguments)))
+      .catch((cause) =>
+        toolErrorResult(
+          "InternalServerError",
+          cause instanceof Error ? cause.message : String(cause),
+        ),
+      );
+  });
+
+  let disposed = false;
+  const dispose = async (): Promise<void> => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    await runtime.dispose();
+  };
+
+  const close = async (): Promise<void> => {
+    try {
+      await server.close();
+    } finally {
+      await dispose();
+    }
+  };
+
+  return {
+    server,
+    connect: (transport: Transport) => server.connect(transport),
+    close,
+    dispose,
+  };
+}
