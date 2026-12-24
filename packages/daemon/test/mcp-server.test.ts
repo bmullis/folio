@@ -2257,6 +2257,9 @@ describe("Folio MCP Server", () => {
       expect(syncFirst.content.text).toContain("folio_get_device_profile");
       expect(syncFirst.content.text).toContain("folio_import_clippings");
       expect(syncFirst.content.text).toContain("folio_audit_library");
+      expect(syncFirst.content.text).toContain(
+        "folio_list_books({ syncedOnly: true })",
+      );
       expect(syncFirst.content.text).toContain("folio_sync_book");
     }
 
@@ -2276,10 +2279,12 @@ describe("Folio MCP Server", () => {
 
     const hlByTag = await client.getPrompt({
       name: "summarize_highlights",
-      arguments: { tag: "sci-fi" },
+      arguments: { tag: 'sci-"fi"' },
     });
     if (hlByTag.messages[0]?.content.type === "text") {
-      expect(hlByTag.messages[0].content.text).toContain('tag: "sci-fi"');
+      expect(hlByTag.messages[0].content.text).toContain(
+        'tag: "sci-\\"fi\\""',
+      );
     }
 
     // 4. reading_recap

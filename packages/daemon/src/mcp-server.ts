@@ -1487,7 +1487,7 @@ function buildPromptResult(
                 "Please run a Kindle sync session for my Folio Library:",
                 "1. Check Kindle reachability and active Transport via `folio_device_status` (or read `folio://device/status`) and review the configured Device Profile via `folio_get_device_profile` (or read `folio://device/profile`).",
                 "2. If the Kindle is reachable, pull the latest `My Clippings.txt` into the Library using `folio_import_clippings` (`source: \"device\"`).",
-                "3. Run `folio_audit_library` (or read `folio://library/audit`) to identify unsynced Books with Reading Status `reading`, and call `folio_list_books({ synced: true })` to check if any `finished` Books are still on the Kindle.",
+                "3. Run `folio_audit_library` (or read `folio://library/audit`) to identify unsynced Books with Reading Status `reading`, and call `folio_list_books({ syncedOnly: true })` to check if any `finished` Books are still on the Kindle.",
                 "4. Sync unsynced `reading` Books (and unsync any finished Books I confirm) using `folio_sync_book`, then summarize what was imported and synced.",
               ].join("\n"),
             },
@@ -1510,13 +1510,14 @@ function buildPromptResult(
         );
       }
 
+      const encodedTag = tag !== undefined ? JSON.stringify(tag) : undefined;
       const scopeInstructions =
-        bookId !== undefined && tag !== undefined
-          ? `1. Load Book ${bookId} via \`folio_get_book({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}\`) and its Highlights via \`folio_list_highlights({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/highlights\`), keeping the focus on Tag "${tag}".`
+        bookId !== undefined && encodedTag !== undefined
+          ? `1. Load Book ${bookId} via \`folio_get_book({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}\`) and its Highlights via \`folio_list_highlights({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/highlights\`), keeping the focus on Tag ${encodedTag}.`
           : bookId !== undefined
             ? `1. Load Book ${bookId} via \`folio_get_book({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}\`) and its Highlights via \`folio_list_highlights({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/highlights\`).`
-            : tag !== undefined
-              ? `1. Find Books tagged "${tag}" via \`folio_list_books({ tag: "${tag}" })\`, then load Highlights for each matching Book via \`folio_list_highlights({ bookId })\`.`
+            : encodedTag !== undefined
+              ? `1. Find Books tagged ${encodedTag} via \`folio_list_books({ tag: ${encodedTag} })\`, then load Highlights for each matching Book via \`folio_list_highlights({ bookId })\`.`
               : "1. Load Highlights across the Library via `folio_list_highlights` (using `limit` and `search` as needed).";
 
       return {
