@@ -1,6 +1,8 @@
 import { Either, ParseResult, Schema } from "effect";
 import {
   Book,
+  CalibreImportPreview,
+  CalibreImportResult,
   Collection,
   DeviceProfile,
   ErrorResponse,
@@ -278,6 +280,22 @@ export class FolioClient {
     return this.request("/api/books/import", ImportBookResponse, {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+  }
+
+  async previewCalibreImport(
+    calibreDir: string,
+  ): Promise<CalibreImportPreview> {
+    return this.request("/api/import/calibre/preview", CalibreImportPreview, {
+      method: "POST",
+      body: JSON.stringify({ calibreDir }),
+    });
+  }
+
+  async importCalibreLibrary(calibreDir: string): Promise<CalibreImportResult> {
+    return this.request("/api/import/calibre", CalibreImportResult, {
+      method: "POST",
+      body: JSON.stringify({ calibreDir }),
     });
   }
 

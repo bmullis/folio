@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type {
   Book,
+  CalibreImportPreview,
+  CalibreImportResult,
   Collection,
   DeviceProfile,
   HealthResponse,
@@ -736,6 +738,90 @@ describe("FolioClient", () => {
         expect(err.status).toBe(422);
         expect(err.errorTag).toBe("CalibreMissingError");
         expect(err.message).toContain("ebook-convert");
+      }
+    }
+  });
+
+  test("previewCalibreImport posts calibreDir and decodes CalibreImportPreview", async () => {
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedBody: unknown;
+    const expected: CalibreImportPreview = {
+      calibreDir: "/Users/example/Calibre Library",
+      totalBooks: 12,
+      totalFormats: 15,
+      duplicateFormats: 2,
+      newBooks: 10,
+      tagsCount: 8,
+      seriesCount: 3,
+      sampleTitles: ["Dune", "The Left Hand of Darkness"],
+    };
+    const stubFetch: FetchLike = async (input, init) => {
+      capturedUrl = String(input);
+      capturedMethod = init?.method ?? "GET";
+      capturedBody =
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      return jsonRes(expected);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const preview = await client.previewCalibreImport(
+      "/Users/example/Calibre Library",
+    );
+
+    expect(capturedUrl).toBe(
+      "http://127.0.0.1:4747/api/import/calibre/preview",
+    );
+    expect(capturedMethod).toBe("POST");
+    expect(capturedBody).toEqual({
+      calibreDir: "/Users/example/Calibre Library",
+    });
+    expect(preview).toEqual(expected);
+  });
+
+  test("importCalibreLibrary posts calibreDir and decodes CalibreImportResult", async () => {
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedBody: unknown;
+    const expected: CalibreImportResult = {
+      imported: 10,
+      skippedDuplicates: 2,
+      failed: 1,
+      errors: [{ title: "Broken Book", message: "Missing EPUB file" }],
+    };
+    const stubFetch: FetchLike = async (input, init) => {
+      capturedUrl = String(input);
+      capturedMethod = init?.method ?? "GET";
+      capturedBody =
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      return jsonRes(expected);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const result = await client.importCalibreLibrary(
+      "/Users/example/Calibre Library",
+    );
+
+    expect(capturedUrl).toBe("http://127.0.0.1:4747/api/import/calibre");
+    expect(capturedMethod).toBe("POST");
+    expect(capturedBody).toEqual({
+      calibreDir: "/Users/example/Calibre Library",
+    });
+    expect(result).toEqual(expected);
+  });
+
+  test("previewCalibreImport throws SchemaDecodeError on malformed payload", async () => {
+    const stubFetch: FetchLike = async () =>
+      jsonRes({ calibreDir: "/tmp/calibre", totalBooks: -1 });
+
+    const client = new FolioClient({ fetch: stubFetch });
+    try {
+      await client.previewCalibreImport("/tmp/calibre");
+      expect.unreachable("Expected SchemaDecodeError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SchemaDecodeError);
+      if (err instanceof SchemaDecodeError) {
+        expect(err.endpoint).toBe("/api/import/calibre/preview");
       }
     }
   });

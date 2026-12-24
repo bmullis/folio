@@ -4,10 +4,10 @@
 
 **Blocked by:** 01: Calibre metadata.db read-only scanner, preview & bulk importer API
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `FolioClient` exposes `previewCalibreImport(calibreDir)` and `importCalibreLibrary(calibreDir)` decoded through `@folio/schema`
-- [ ] Pure Calibre import state module manages folder selection, preview loading, import execution, result summary, and error handling
-- [ ] Native macOS Calibre Import panel/bar (accessible from toolbar or Import Book flow) supports picking a folder via `DesktopDialog` or typing a path, viewing preview counts (books, formats, duplicates), running import, and displaying `{ imported, skippedDuplicates, failed }`
-- [ ] Successful import refreshes Books and Library Facets cleanly
-- [ ] Unit tests, `bun run typecheck`, and `bun run desktop:build` pass
+- [x] `FolioClient` exposes `previewCalibreImport(calibreDir)` and `importCalibreLibrary(calibreDir)` decoded through `@folio/schema`
+- [x] Pure Calibre import state module manages folder selection, preview loading, import execution, result summary, and error handling
+- [x] Native macOS Calibre Import panel/bar (accessible from toolbar or Import Book flow) supports picking a folder via `DesktopDialog` or typing a path, viewing preview counts (books, formats, duplicates), running import, and displaying `{ imported, skippedDuplicates, failed }`
+- [x] Successful import refreshes Books and Library Facets cleanly
+- [x] Unit tests, `bun run typecheck`, and `bun run desktop:build` pass

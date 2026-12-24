@@ -24,6 +24,7 @@ import {
   FolioClient,
 } from "./client/folio-client";
 import { BookInspector } from "./components/BookInspector";
+import { CalibreImportPanel } from "./components/CalibreImportPanel";
 import { CollectionManagerBar } from "./components/CollectionManagerBar";
 import { ConnectionBanner } from "./components/ConnectionBanner";
 import { EnrichmentPicker } from "./components/EnrichmentPicker";
@@ -39,6 +40,10 @@ import {
   type DaemonSupervisorStatus,
 } from "./native/daemon-supervisor";
 import { createNativeDaemonSupervisorBridge } from "./native/daemon-supervisor-native";
+import {
+  calibreImportReducer,
+  createInitialCalibreImportState,
+} from "./state/calibre-import-state";
 import {
   createInitialEnrichmentState,
   enrichmentReducer,
@@ -94,6 +99,11 @@ export function App() {
     undefined,
     () => createInitialEnrichmentState(),
   );
+  const [calibreImportState, dispatchCalibreImport] = useReducer(
+    calibreImportReducer,
+    undefined,
+    createInitialCalibreImportState,
+  );
   const [collectionDialog, setCollectionDialog] =
     useState<CollectionDialogState>({ mode: "closed" });
   const [showImportBar, setShowImportBar] = useState(false);
@@ -103,6 +113,7 @@ export function App() {
   >({});
   const booksRequestSeq = useRef(0);
   const metadataSearchSeq = useRef(0);
+  const calibrePreviewSeq = useRef(0);
 
   const dispatchEnrichmentSafe = useCallback(
     (action: Parameters<typeof dispatchEnrichment>[0]) => {
@@ -110,6 +121,20 @@ export function App() {
         metadataSearchSeq.current += 1;
       }
       dispatchEnrichment(action);
+    },
+    [],
+  );
+
+  const dispatchCalibreImportSafe = useCallback(
+    (action: Parameters<typeof dispatchCalibreImport>[0]) => {
+      if (
+        action.type === "OPEN" ||
+        action.type === "CLOSE" ||
+        action.type === "SET_CALIBRE_DIR"
+      ) {
+        calibrePreviewSeq.current += 1;
+      }
+      dispatchCalibreImport(action);
     },
     [],
   );
@@ -461,9 +486,65 @@ export function App() {
     (book: Book) => {
       setShowImportBar(false);
       setCollectionDialog({ mode: "closed" });
+      dispatchCalibreImportSafe({ type: "CLOSE" });
       dispatchEnrichmentSafe({ type: "OPEN", book });
     },
-    [dispatchEnrichmentSafe],
+    [dispatchCalibreImportSafe, dispatchEnrichmentSafe],
+  );
+
+  const handleOpenCalibreImport = useCallback(() => {
+    setShowImportBar(false);
+    setCollectionDialog({ mode: "closed" });
+    dispatchEnrichmentSafe({ type: "CLOSE" });
+    dispatchCalibreImportSafe({ type: "OPEN" });
+  }, [dispatchCalibreImportSafe, dispatchEnrichmentSafe]);
+
+  const handlePreviewCalibreImport = useCallback(
+    async (calibreDir: string) => {
+      const requestId = ++calibrePreviewSeq.current;
+      dispatchCalibreImport({ type: "PREVIEW_STARTED" });
+      try {
+        const preview = await client.previewCalibreImport(calibreDir);
+        if (calibrePreviewSeq.current !== requestId) return;
+        dispatchCalibreImport({ type: "PREVIEW_SUCCEEDED", preview });
+      } catch (error) {
+        if (calibrePreviewSeq.current !== requestId) return;
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        dispatchCalibreImport({
+          type: "PREVIEW_FAILED",
+          message: formatErrorMessage(error),
+        });
+      }
+    },
+    [client],
+  );
+
+  const handleRunCalibreImport = useCallback(
+    async (calibreDir: string) => {
+      const requestId = ++calibrePreviewSeq.current;
+      dispatchCalibreImport({ type: "IMPORT_STARTED" });
+      try {
+        const result = await client.importCalibreLibrary(calibreDir);
+        if (calibrePreviewSeq.current === requestId) {
+          dispatchCalibreImport({ type: "IMPORT_SUCCEEDED", result });
+        }
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        if (calibrePreviewSeq.current === requestId) {
+          dispatchCalibreImport({
+            type: "IMPORT_FAILED",
+            message: formatErrorMessage(error),
+          });
+        }
+      }
+    },
+    [client, refreshFacets],
   );
 
   const handleSearchMetadata = useCallback(
@@ -519,6 +600,7 @@ export function App() {
   const handleOpenCreateCollection = useCallback(() => {
     setShowImportBar(false);
     dispatchEnrichmentSafe({ type: "CLOSE" });
+    dispatchCalibreImportSafe({ type: "CLOSE" });
     setCollectionDialog({
       mode: "create",
       name: "",
@@ -526,12 +608,13 @@ export function App() {
       submitting: false,
       error: null,
     });
-  }, [dispatchEnrichmentSafe]);
+  }, [dispatchCalibreImportSafe, dispatchEnrichmentSafe]);
 
   const handleOpenRenameCollection = useCallback(
     (col: CollectionFacet) => {
       setShowImportBar(false);
       dispatchEnrichmentSafe({ type: "CLOSE" });
+      dispatchCalibreImportSafe({ type: "CLOSE" });
       setCollectionDialog({
         mode: "rename",
         collectionId: col.id,
@@ -541,13 +624,14 @@ export function App() {
         error: null,
       });
     },
-    [dispatchEnrichmentSafe],
+    [dispatchCalibreImportSafe, dispatchEnrichmentSafe],
   );
 
   const handleOpenDeleteCollection = useCallback(
     (col: CollectionFacet) => {
       setShowImportBar(false);
       dispatchEnrichmentSafe({ type: "CLOSE" });
+      dispatchCalibreImportSafe({ type: "CLOSE" });
       setCollectionDialog({
         mode: "delete",
         collectionId: col.id,
@@ -556,7 +640,7 @@ export function App() {
         error: null,
       });
     },
-    [dispatchEnrichmentSafe],
+    [dispatchCalibreImportSafe, dispatchEnrichmentSafe],
   );
 
   const handleSubmitCollectionDialog = useCallback(async () => {
@@ -778,7 +862,10 @@ export function App() {
   const collectionBarHasDefaultButton =
     collectionDialog.mode === "create" || collectionDialog.mode === "rename";
   const hasOverlayDefaultButton =
-    enrichmentState.open || collectionBarHasDefaultButton || showImportBar;
+    enrichmentState.open ||
+    collectionBarHasDefaultButton ||
+    showImportBar ||
+    calibreImportState.open;
   const inspectorIsPrimaryDefault = !hasOverlayDefaultButton;
   const emptyImportIsPrimaryDefault =
     !hasOverlayDefaultButton && selectedBook === null;
@@ -797,8 +884,10 @@ export function App() {
           items={toolbarItems}
           onItemPress={(itemId) => {
             if (itemId === "import") {
+              if (calibreImportState.importing) return;
               setCollectionDialog({ mode: "closed" });
               dispatchEnrichmentSafe({ type: "CLOSE" });
+              dispatchCalibreImportSafe({ type: "CLOSE" });
               setShowImportBar((open) => !open);
             } else if (itemId === "kindle-settings") {
               dispatch({
@@ -914,6 +1003,7 @@ export function App() {
           {showImportBar ? (
             <ImportBookBar
               onImportPath={handleImportPath}
+              onOpenCalibreImport={handleOpenCalibreImport}
               onClose={() => setShowImportBar(false)}
               theme={theme}
             />
@@ -1010,15 +1100,30 @@ export function App() {
                   : "Import an EPUB or ebook file to get started."}
               </Text>
               {isDesktopSupported() && state.connectionState === "connected" ? (
-                <Button
-                  title="Import Book"
-                  symbolName="plus"
-                  variant={emptyImportIsPrimaryDefault ? "default" : "push"}
-                  onPress={() => {
-                    setCollectionDialog({ mode: "closed" });
-                    setShowImportBar(true);
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
                   }}
-                />
+                >
+                  <Button
+                    title="Import Book"
+                    symbolName="plus"
+                    variant={emptyImportIsPrimaryDefault ? "default" : "push"}
+                    onPress={() => {
+                      setCollectionDialog({ mode: "closed" });
+                      dispatchCalibreImportSafe({ type: "CLOSE" });
+                      setShowImportBar(true);
+                    }}
+                  />
+                  <Button
+                    title="Import Calibre Library…"
+                    symbolName="books.vertical"
+                    variant="push"
+                    onPress={handleOpenCalibreImport}
+                  />
+                </View>
               ) : null}
             </View>
           ) : state.viewMode === "grid" ? (
@@ -1075,6 +1180,14 @@ export function App() {
           theme={theme}
         />
       ) : null}
+
+      <CalibreImportPanel
+        state={calibreImportState}
+        dispatch={dispatchCalibreImportSafe}
+        onPreview={handlePreviewCalibreImport}
+        onImport={handleRunCalibreImport}
+        theme={theme}
+      />
     </View>
   );
 }
