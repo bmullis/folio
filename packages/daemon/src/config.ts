@@ -2,9 +2,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { ReaderMode, TransportPreference } from "@folio/schema";
+import type { DeviceProfile, ReaderMode, TransportPreference } from "@folio/schema";
 
 export type { ReaderMode, TransportPreference };
+
+export const DEFAULT_DEVICE_PROFILE: DeviceProfile = {
+  name: "Kindle",
+  transport: "auto",
+  readerMode: "stock",
+  usbMount: "/Volumes/Kindle",
+  sshHost: null,
+  sshPort: 2222,
+  sshUser: "root",
+  sshKeyPath: null,
+  remoteRoot: "/mnt/us",
+};
 
 export interface FolioConfig {
   dataDir: string;
@@ -33,10 +45,10 @@ export function expandHome(p: string): string {
   return p;
 }
 
-export function resolveCalibreBinary(
+export function getCalibreSearchPaths(
   bin: "ebook-convert" | "ebook-meta",
   configuredDir?: string,
-): string | null {
+): ReadonlyArray<string> {
   const candidates: string[] = [];
   if (configuredDir) candidates.push(path.join(expandHome(configuredDir), bin));
   candidates.push(
@@ -45,10 +57,33 @@ export function resolveCalibreBinary(
     path.join("/Applications/calibre.app/Contents/MacOS", bin),
     path.join("/Applications/Calibre.app/Contents/MacOS", bin),
   );
-  for (const c of candidates) {
+  return candidates;
+}
+
+export function resolveCalibreBinary(
+  bin: "ebook-convert" | "ebook-meta",
+  configuredDir?: string,
+): string | null {
+  for (const c of getCalibreSearchPaths(bin, configuredDir)) {
     if (fs.existsSync(c)) return c;
   }
   return null;
+}
+
+export function defaultDeviceProfileFromConfig(
+  config: FolioConfig,
+): DeviceProfile {
+  return {
+    name: config.kindleName?.trim() || DEFAULT_DEVICE_PROFILE.name,
+    transport: config.transport,
+    readerMode: config.readerMode,
+    usbMount: config.usbMount,
+    sshHost: config.kindleHost?.trim() || null,
+    sshPort: config.sshPort,
+    sshUser: config.sshUser.trim() || DEFAULT_DEVICE_PROFILE.sshUser,
+    sshKeyPath: config.sshKeyPath?.trim() || null,
+    remoteRoot: config.remoteRoot.trim() || DEFAULT_DEVICE_PROFILE.remoteRoot,
+  };
 }
 
 export function loadConfig(overrides: Partial<FolioConfig> = {}): FolioConfig {

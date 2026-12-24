@@ -3,16 +3,22 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Layer, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import {
   Book,
+  CalibreMissingError,
   Collection,
   ErrorResponse,
   LibraryFacets,
 } from "@folio/schema";
+import {
+  CalibreConverter,
+  CALIBRE_INSTALL_GUIDANCE,
+} from "../src/calibre-converter";
 import { makeLibraryRepoFromDatabaseLayer } from "../src/db";
 import { EpubExtractorLive } from "../src/epub";
 import { makeFileStorageLayer } from "../src/file-storage";
+import { KindleTransportLive } from "../src/kindle-transport";
 import { makeLibraryServiceLayer } from "../src/library-service";
 import { MetadataFetcherLive } from "../src/metadata-fetch";
 import { createRouter, type HttpRouter } from "../src/http-router";
@@ -36,10 +42,14 @@ function makeTestContext(): TestContext {
     booksDir: path.join(tempDir, "books"),
     coversDir: path.join(tempDir, "covers"),
   });
+  const unavailableCalibreLayer = Layer.succeed(CalibreConverter, {
+    isAvailable: () => Effect.succeed(false),
+    convert: () =>
+      Effect.fail(new CalibreMissingError({ message: CALIBRE_INSTALL_GUIDANCE })),
+  });
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: "/tmp/folio-test",
     version: "0.1.0",
-    calibreAvailable: false,
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -47,6 +57,8 @@ function makeTestContext(): TestContext {
         storageLayer,
         EpubExtractorLive,
         MetadataFetcherLive,
+        unavailableCalibreLayer,
+        KindleTransportLive,
       ),
     ),
   );

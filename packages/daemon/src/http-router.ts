@@ -2,19 +2,24 @@ import { Effect, Layer, ManagedRuntime, ParseResult, Schema } from "effect";
 import {
   ApplyMetadataInput,
   BookNotFoundError,
+  CalibreMissingError,
   CollectionBooksInput,
   CollectionNotFoundError,
+  ConversionError,
   CreateBookInput,
   CreateCollectionInput,
   DatabaseError,
   ErrorResponse,
   ImportBookInput,
+  KindleTransportError,
   ListBooksQuery,
   MetadataFetchError,
   MetadataSearchQuery,
   StorageError,
+  SyncBookInput,
   UpdateBookInput,
   UpdateCollectionInput,
+  UpdateDeviceProfileInput,
   ValidationError,
 } from "@folio/schema";
 import {
@@ -27,6 +32,9 @@ type RouteError =
   | BookNotFoundError
   | CollectionNotFoundError
   | MetadataFetchError
+  | CalibreMissingError
+  | ConversionError
+  | KindleTransportError
   | StorageError
   | DatabaseError;
 
@@ -79,6 +87,24 @@ function parseJsonBody(
 ): Effect.Effect<unknown, ValidationError> {
   return Effect.tryPromise({
     try: () => request.json(),
+    catch: () =>
+      new ValidationError({
+        message: "Request body must be valid JSON",
+      }),
+  });
+}
+
+function parseOptionalJsonBody(
+  request: Request,
+): Effect.Effect<unknown, ValidationError> {
+  return Effect.tryPromise({
+    try: async (): Promise<unknown> => {
+      const text = await request.text();
+      if (text.trim().length === 0) {
+        return undefined;
+      }
+      return JSON.parse(text);
+    },
     catch: () =>
       new ValidationError({
         message: "Request body must be valid JSON",
@@ -358,6 +384,36 @@ export function handleRequest(
         return jsonResponse(candidates, 200);
       }
 
+      if (pathname === "/api/device/profile") {
+        if (method === "GET") {
+          const profile = yield* library.getDeviceProfile();
+          return jsonResponse(profile, 200);
+        }
+        if (method === "PUT") {
+          const rawBody = yield* parseJsonBody(request);
+          const input = yield* decodeInput(UpdateDeviceProfileInput, rawBody);
+          const updated = yield* library.updateDeviceProfile(input);
+          return jsonResponse(updated, 200);
+        }
+        return errorResponse(
+          405,
+          "MethodNotAllowedError",
+          `Method ${method} not allowed on ${pathname}`,
+        );
+      }
+
+      if (pathname === "/api/device/status") {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const status = yield* library.getDeviceStatus();
+        return jsonResponse(status, 200);
+      }
+
       if (pathname === "/api/books") {
         if (method === "GET") {
           const query = yield* parseListBooksQuery(url.searchParams);
@@ -388,6 +444,30 @@ export function handleRequest(
         const importInput = yield* parseImportRequest(request);
         const result = yield* library.importBook(importInput);
         return jsonResponse(result, result.deduplicated ? 200 : 201);
+      }
+
+      const syncMatch = /^\/api\/books\/([^/]+)\/sync$/.exec(pathname);
+      const rawSyncBookId = syncMatch?.[1];
+      if (rawSyncBookId !== undefined) {
+        if (method !== "POST" && method !== "DELETE") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawSyncBookId, "book");
+        if (method === "POST") {
+          const rawBody = yield* parseOptionalJsonBody(request);
+          const syncInput =
+            rawBody !== undefined
+              ? yield* decodeInput(SyncBookInput, rawBody)
+              : undefined;
+          const synced = yield* library.syncBookToKindle(bookId, syncInput);
+          return jsonResponse(synced, 200);
+        }
+        const unsynced = yield* library.unsyncBookFromKindle(bookId);
+        return jsonResponse(unsynced, 200);
       }
 
       const coverMatch = /^\/api\/books\/([^/]+)\/cover$/.exec(pathname);
@@ -586,6 +666,35 @@ export function handleRequest(
             err._tag,
             err.message,
             err.provider !== undefined ? { provider: err.provider } : undefined,
+          ),
+        ),
+      CalibreMissingError: (err) =>
+        Effect.succeed(
+          errorResponse(
+            422,
+            err._tag,
+            err.message,
+            err.searchedPaths !== undefined
+              ? { searchedPaths: err.searchedPaths }
+              : undefined,
+          ),
+        ),
+      ConversionError: (err) =>
+        Effect.succeed(
+          errorResponse(502, err._tag, err.message, {
+            sourceFormat: err.sourceFormat,
+            targetFormat: err.targetFormat,
+          }),
+        ),
+      KindleTransportError: (err) =>
+        Effect.succeed(
+          errorResponse(
+            502,
+            err._tag,
+            err.message,
+            err.transport !== undefined
+              ? { transport: err.transport }
+              : undefined,
           ),
         ),
       StorageError: (err) =>

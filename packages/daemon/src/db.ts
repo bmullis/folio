@@ -13,11 +13,16 @@ import {
   CreateBookInput,
   type CreateCollectionInputEncoded,
   DatabaseError,
+  DeviceProfile,
+  DeviceSync,
   LibraryFacets,
   ListBooksQuery,
   NonNegativeInt,
+  PortNumber,
   Rating,
+  ReaderMode,
   ReadingStatus,
+  TransportPreference,
   UpdateBookInput,
   UpdateCollectionInput,
   ValidationError,
@@ -66,6 +71,28 @@ const BookCollectionRowSchema = Schema.Struct({
 const DeviceSyncRowSchema = Schema.Struct({
   book_id: Schema.Int,
   remote_path: Schema.String,
+});
+
+const FullDeviceSyncRowSchema = Schema.Struct({
+  book_id: Schema.Int,
+  device_name: Schema.NonEmptyString,
+  remote_path: Schema.NonEmptyString,
+  format: Schema.NonEmptyString,
+  synced_at: Schema.String,
+});
+
+const DeviceProfileRowSchema = Schema.Struct({
+  id: Schema.Int,
+  name: Schema.NonEmptyString,
+  transport: TransportPreference,
+  reader_mode: ReaderMode,
+  usb_mount: Schema.String,
+  ssh_host: Schema.NullOr(Schema.String),
+  ssh_port: PortNumber,
+  ssh_user: Schema.NonEmptyString,
+  ssh_key_path: Schema.NullOr(Schema.String),
+  remote_root: Schema.NonEmptyString,
+  updated_at: Schema.String,
 });
 
 const FtsSourceRowSchema = Schema.Struct({
@@ -208,6 +235,20 @@ const MIGRATIONS_SQL = `
     PRIMARY KEY (book_id, device_name)
   );
 
+  CREATE TABLE IF NOT EXISTS device_profiles (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    name TEXT NOT NULL,
+    transport TEXT NOT NULL DEFAULT 'auto',
+    reader_mode TEXT NOT NULL DEFAULT 'stock',
+    usb_mount TEXT NOT NULL DEFAULT '',
+    ssh_host TEXT,
+    ssh_port INTEGER NOT NULL DEFAULT 2222,
+    ssh_user TEXT NOT NULL DEFAULT 'root',
+    ssh_key_path TEXT,
+    remote_root TEXT NOT NULL DEFAULT '/mnt/us',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
     book_id UNINDEXED,
     title,
@@ -289,6 +330,13 @@ export interface UpsertBookFormatInput {
   readonly sha256: string | null;
 }
 
+export interface MarkBookSyncedInput {
+  readonly bookId: number;
+  readonly deviceName: string;
+  readonly remotePath: string;
+  readonly format: string;
+}
+
 export interface LibraryRepoShape {
   readonly runMigrations: () => Effect.Effect<void, DatabaseError>;
   readonly countBooks: () => Effect.Effect<number, DatabaseError>;
@@ -352,6 +400,21 @@ export interface LibraryRepoShape {
   readonly upsertFormat: (
     input: UpsertBookFormatInput,
   ) => Effect.Effect<BookFormat, DatabaseError>;
+  readonly getDeviceProfile: () => Effect.Effect<
+    DeviceProfile | null,
+    DatabaseError
+  >;
+  readonly upsertDeviceProfile: (
+    profile: DeviceProfile,
+  ) => Effect.Effect<DeviceProfile, DatabaseError>;
+  readonly markBookSynced: (
+    input: MarkBookSyncedInput,
+  ) => Effect.Effect<DeviceSync, BookNotFoundError | DatabaseError>;
+  readonly clearBookSynced: (
+    bookId: number,
+    deviceName?: string,
+  ) => Effect.Effect<void, BookNotFoundError | DatabaseError>;
+  readonly countSyncedBooks: () => Effect.Effect<number, DatabaseError>;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
 }
 
@@ -1615,6 +1678,189 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       }),
     );
 
+  const getDeviceProfile = (): Effect.Effect<
+    DeviceProfile | null,
+    DatabaseError
+  > =>
+    Effect.gen(function* () {
+      const raw = yield* tryDb("getDeviceProfile", () =>
+        db
+          .query(
+            `SELECT id, name, transport, reader_mode, usb_mount, ssh_host,
+                    ssh_port, ssh_user, ssh_key_path, remote_root, updated_at
+             FROM device_profiles
+             WHERE id = 1`,
+          )
+          .get(),
+      );
+      if (raw === null || raw === undefined) {
+        return null;
+      }
+      const row = yield* decodeUnknown(
+        DeviceProfileRowSchema,
+        raw,
+        "getDeviceProfile.decodeRow",
+      );
+      return yield* decodeUnknown(
+        DeviceProfile,
+        {
+          name: row.name,
+          transport: row.transport,
+          readerMode: row.reader_mode,
+          usbMount: row.usb_mount,
+          sshHost: row.ssh_host,
+          sshPort: row.ssh_port,
+          sshUser: row.ssh_user,
+          sshKeyPath: row.ssh_key_path,
+          remoteRoot: row.remote_root,
+          updatedAt: row.updated_at,
+        },
+        "getDeviceProfile.decodeEntity",
+      );
+    });
+
+  const upsertDeviceProfile = (
+    profile: DeviceProfile,
+  ): Effect.Effect<DeviceProfile, DatabaseError> =>
+    withTransaction(
+      "upsertDeviceProfile",
+      Effect.gen(function* () {
+        const now = new Date().toISOString();
+        yield* tryDb("upsertDeviceProfile.upsert", () => {
+          db.run(
+            `INSERT INTO device_profiles (
+              id, name, transport, reader_mode, usb_mount, ssh_host,
+              ssh_port, ssh_user, ssh_key_path, remote_root, updated_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              transport = excluded.transport,
+              reader_mode = excluded.reader_mode,
+              usb_mount = excluded.usb_mount,
+              ssh_host = excluded.ssh_host,
+              ssh_port = excluded.ssh_port,
+              ssh_user = excluded.ssh_user,
+              ssh_key_path = excluded.ssh_key_path,
+              remote_root = excluded.remote_root,
+              updated_at = excluded.updated_at`,
+            [
+              profile.name,
+              profile.transport,
+              profile.readerMode,
+              profile.usbMount,
+              profile.sshHost,
+              profile.sshPort,
+              profile.sshUser,
+              profile.sshKeyPath,
+              profile.remoteRoot,
+              now,
+            ],
+          );
+        });
+
+        const saved = yield* getDeviceProfile();
+        if (saved === null) {
+          return yield* Effect.fail(
+            new DatabaseError({
+              message: "Saved device profile could not be reloaded",
+              operation: "upsertDeviceProfile.reload",
+            }),
+          );
+        }
+        return saved;
+      }),
+    );
+
+  const markBookSynced = (
+    input: MarkBookSyncedInput,
+  ): Effect.Effect<DeviceSync, BookNotFoundError | DatabaseError> =>
+    withTransaction(
+      "markBookSynced",
+      Effect.gen(function* () {
+        yield* assertBooksExist([input.bookId]);
+        const now = new Date().toISOString();
+        const normalizedFormat = input.format.trim().toLowerCase();
+
+        yield* tryDb("markBookSynced.upsert", () => {
+          db.run(
+            `INSERT INTO device_sync (book_id, device_name, remote_path, format, synced_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(book_id, device_name) DO UPDATE SET
+               remote_path = excluded.remote_path,
+               format = excluded.format,
+               synced_at = excluded.synced_at`,
+            [
+              input.bookId,
+              input.deviceName,
+              input.remotePath,
+              normalizedFormat,
+              now,
+            ],
+          );
+        });
+
+        const raw = yield* tryDb("markBookSynced.select", () =>
+          db
+            .query(
+              `SELECT book_id, device_name, remote_path, format, synced_at
+               FROM device_sync
+               WHERE book_id = ? AND device_name = ?`,
+            )
+            .get(input.bookId, input.deviceName),
+        );
+        const row = yield* decodeUnknown(
+          FullDeviceSyncRowSchema,
+          raw,
+          "markBookSynced.decodeRow",
+        );
+        return yield* decodeUnknown(
+          DeviceSync,
+          {
+            bookId: row.book_id,
+            deviceName: row.device_name,
+            remotePath: row.remote_path,
+            format: row.format,
+            syncedAt: row.synced_at,
+          },
+          "markBookSynced.decodeEntity",
+        );
+      }),
+    );
+
+  const clearBookSynced = (
+    bookId: number,
+    deviceName?: string,
+  ): Effect.Effect<void, BookNotFoundError | DatabaseError> =>
+    withTransaction(
+      "clearBookSynced",
+      Effect.gen(function* () {
+        yield* assertBooksExist([bookId]);
+        yield* tryDb("clearBookSynced.delete", () => {
+          if (deviceName !== undefined) {
+            db.run(
+              "DELETE FROM device_sync WHERE book_id = ? AND device_name = ?",
+              [bookId, deviceName],
+            );
+          } else {
+            db.run("DELETE FROM device_sync WHERE book_id = ?", [bookId]);
+          }
+        });
+      }),
+    );
+
+  const countSyncedBooks = (): Effect.Effect<number, DatabaseError> =>
+    Effect.gen(function* () {
+      const raw = yield* tryDb("countSyncedBooks", () =>
+        db.query("SELECT COUNT(DISTINCT book_id) AS c FROM device_sync").get(),
+      );
+      const decoded = yield* decodeUnknown(
+        CountRowSchema,
+        raw,
+        "countSyncedBooks.decode",
+      );
+      return decoded.c;
+    });
+
   const runMigrations = (): Effect.Effect<void, DatabaseError> =>
     tryDb("runMigrations", () => {
       applyPragmasAndMigrations(db);
@@ -1638,6 +1884,11 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     setCollectionBooks,
     findFormatBySha256,
     upsertFormat,
+    getDeviceProfile,
+    upsertDeviceProfile,
+    markBookSynced,
+    clearBookSynced,
+    countSyncedBooks,
     getFacets,
   };
 }
