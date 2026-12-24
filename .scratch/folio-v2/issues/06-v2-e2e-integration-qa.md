@@ -4,9 +4,9 @@
 
 **Blocked by:** 02: Calibre Import UI (folder picker, dry-run preview & import summary), 04: Native macOS FolioReader module (PDFKit + sandboxed WKWebView) & Reader UI, 05: Swift DaemonSupervisor in AppDelegate & FolioDaemon native bridge
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Cold-launching `desktop.app` with no pre-running daemon automatically spawns `@folio/daemon`, connects cleanly, and stops the daemon on quit
-- [ ] Calibre Import preview & import flow imports a fixture Calibre library cleanly into Folio and refreshes the Library browser
-- [ ] Opening an EPUB and a PDF Book in `FolioReader` renders natively, persists Reading Progress to SQLite, and restores position on reopen
-- [ ] `bun install --frozen-lockfile`, `bun run typecheck`, `bun test`, and `bun run desktop:build` all pass cleanly on `main`
+- [x] Cold-launching `desktop.app` with no pre-running daemon automatically spawns `@folio/daemon`, connects cleanly, and stops the daemon on quit
+- [x] Calibre Import preview & import flow imports a fixture Calibre library cleanly into Folio and refreshes the Library browser
+- [x] Opening an EPUB and a PDF Book in `FolioReader` renders natively, persists Reading Progress to SQLite, and restores position on reopen
+- [x] `bun install --frozen-lockfile`, `bun run typecheck`, `bun test`, and `bun run desktop:build` all pass cleanly on `main`
