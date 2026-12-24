@@ -7,14 +7,20 @@ import { Effect, Layer, Schema } from "effect";
 import { strToU8, zipSync } from "fflate";
 import {
   Book,
+  CalibreMissingError,
   ErrorResponse,
   ImportBookResponse,
   StorageError,
 } from "@folio/schema";
+import {
+  CalibreConverter,
+  CALIBRE_INSTALL_GUIDANCE,
+} from "../src/calibre-converter";
 import { LibraryRepo, makeLibraryRepoFromDatabaseLayer } from "../src/db";
 import { EpubExtractor, EpubExtractorLive } from "../src/epub";
 import { FileStorage, makeFileStorageLayer } from "../src/file-storage";
 import { createRouter, type HttpRouter } from "../src/http-router";
+import { KindleTransportLive } from "../src/kindle-transport";
 import {
   LibraryService,
   makeLibraryServiceLayer,
@@ -128,10 +134,14 @@ function makeTestContext(): IngestionTestContext {
   const db = new Database(":memory:");
   const repoLayer = makeLibraryRepoFromDatabaseLayer(db);
   const storageLayer = makeFileStorageLayer({ booksDir, coversDir });
+  const unavailableCalibreLayer = Layer.succeed(CalibreConverter, {
+    isAvailable: () => Effect.succeed(false),
+    convert: () =>
+      Effect.fail(new CalibreMissingError({ message: CALIBRE_INSTALL_GUIDANCE })),
+  });
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: tempDir,
     version: "0.1.0",
-    calibreAvailable: false,
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -139,6 +149,8 @@ function makeTestContext(): IngestionTestContext {
         storageLayer,
         EpubExtractorLive,
         MetadataFetcherLive,
+        unavailableCalibreLayer,
+        KindleTransportLive,
       ),
     ),
   );
@@ -569,10 +581,16 @@ describe("Managed ebook ingestion, Cover serving & cleanup", () => {
       ).pipe(Layer.provide(realStorageLayer));
 
       const repoLayer = makeLibraryRepoFromDatabaseLayer(db);
+      const unavailableCalibreLayer = Layer.succeed(CalibreConverter, {
+        isAvailable: () => Effect.succeed(false),
+        convert: () =>
+          Effect.fail(
+            new CalibreMissingError({ message: CALIBRE_INSTALL_GUIDANCE }),
+          ),
+      });
       const serviceLayer = makeLibraryServiceLayer({
         dataDir: tempDir,
         version: "0.1.0",
-        calibreAvailable: false,
       }).pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -580,6 +598,8 @@ describe("Managed ebook ingestion, Cover serving & cleanup", () => {
             failingCoverStorageLayer,
             EpubExtractorLive,
             MetadataFetcherLive,
+            unavailableCalibreLayer,
+            KindleTransportLive,
           ),
         ),
       );

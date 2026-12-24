@@ -12,18 +12,24 @@ import {
   LibraryFacets,
 } from "@folio/schema";
 import {
+  CalibreConverter,
+  CALIBRE_INSTALL_GUIDANCE,
+} from "../src/calibre-converter";
+import {
   LibraryRepo,
   makeLibraryRepoFromDatabaseLayer,
   makeLibraryRepoLayer,
 } from "../src/db";
 import { EpubExtractorLive } from "../src/epub";
 import { makeFileStorageLayer } from "../src/file-storage";
+import { KindleTransportLive } from "../src/kindle-transport";
 import {
   LibraryService,
   makeLibraryServiceLayer,
 } from "../src/library-service";
 import { MetadataFetcherLive } from "../src/metadata-fetch";
 import { createRouter, type HttpRouter } from "../src/http-router";
+import { CalibreMissingError } from "@folio/schema";
 
 const BooksArray = Schema.Array(Book);
 
@@ -41,10 +47,14 @@ function makeTestContext(): TestContext {
     booksDir: path.join(tempDir, "books"),
     coversDir: path.join(tempDir, "covers"),
   });
+  const unavailableCalibreLayer = Layer.succeed(CalibreConverter, {
+    isAvailable: () => Effect.succeed(false),
+    convert: () =>
+      Effect.fail(new CalibreMissingError({ message: CALIBRE_INSTALL_GUIDANCE })),
+  });
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: "/tmp/folio-test",
     version: "0.1.0",
-    calibreAvailable: false,
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -52,6 +62,8 @@ function makeTestContext(): TestContext {
         storageLayer,
         EpubExtractorLive,
         MetadataFetcherLive,
+        unavailableCalibreLayer,
+        KindleTransportLive,
       ),
     ),
   );
@@ -700,6 +712,11 @@ describe("HTTP daemon Books API", () => {
       applyMetadata: () => Effect.fail(dbFailure),
       getFacets: () => Effect.fail(dbFailure),
       getHealth: () => Effect.fail(dbFailure),
+      getDeviceProfile: () => Effect.fail(dbFailure),
+      updateDeviceProfile: () => Effect.fail(dbFailure),
+      getDeviceStatus: () => Effect.fail(dbFailure),
+      syncBookToKindle: () => Effect.fail(dbFailure),
+      unsyncBookFromKindle: () => Effect.fail(dbFailure),
     });
 
     const failingRouter = createRouter(failingLayer);

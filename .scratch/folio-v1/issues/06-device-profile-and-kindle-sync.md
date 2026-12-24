@@ -4,10 +4,10 @@
 
 **Blocked by:** 03: Managed ebook ingestion (EPUB extraction, file storage & Covers)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `GET /api/device/profile` and `PUT /api/device/profile` persist and validate `DeviceProfile` settings in SQLite with optional env overrides and no hardcoded personal defaults
-- [ ] `CalibreConverter` Effect service locates `ebook-convert`, converts EPUB to AZW3 when needed, caches the AZW3 `BookFormat` in the Library, and returns a typed actionable error if Calibre is missing and no Kindle-native format exists
-- [ ] `KindleTransport` Effect service supports `usb`, `ssh`, and `auto` Transport selection, connection probing, file upload, and remote file deletion
-- [ ] HTTP daemon exposes `GET /api/device/status`, `POST /api/books/:id/sync`, and `DELETE /api/books/:id/sync`, updating `DeviceSync` records and `GET /api/facets` synced counts
-- [ ] Behavior tests verify USB/SSH fallback, cached AZW3 conversion, missing-Calibre actionable error, and sync/unsync state via fake `KindleTransport` and `CalibreConverter` Layers
+- [x] `GET /api/device/profile` and `PUT /api/device/profile` persist and validate `DeviceProfile` settings in SQLite with optional env overrides and no hardcoded personal defaults
+- [x] `CalibreConverter` Effect service locates `ebook-convert`, converts EPUB to AZW3 when needed, caches the AZW3 `BookFormat` in the Library, and returns a typed actionable error if Calibre is missing and no Kindle-native format exists
+- [x] `KindleTransport` Effect service supports `usb`, `ssh`, and `auto` Transport selection, connection probing, file upload, and remote file deletion
+- [x] HTTP daemon exposes `GET /api/device/status`, `POST /api/books/:id/sync`, and `DELETE /api/books/:id/sync`, updating `DeviceSync` records and `GET /api/facets` synced counts
+- [x] Behavior tests verify USB/SSH fallback, cached AZW3 conversion, missing-Calibre actionable error, and sync/unsync state via fake `KindleTransport` and `CalibreConverter` Layers

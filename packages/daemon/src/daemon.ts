@@ -1,14 +1,16 @@
 import { Layer } from "effect";
 import packageJson from "../package.json";
+import { makeCalibreConverterLayer } from "./calibre-converter";
 import {
+  defaultDeviceProfileFromConfig,
   loadConfig,
-  resolveCalibreBinary,
   type FolioConfig,
 } from "./config";
 import { makeLibraryRepoLayer } from "./db";
 import { EpubExtractorLive } from "./epub";
 import { makeFileStorageLayer } from "./file-storage";
 import { createRouter, type HttpRouter } from "./http-router";
+import { makeKindleTransportLayer } from "./kindle-transport";
 import { makeLibraryServiceLayer } from "./library-service";
 import { MetadataFetcherLive } from "./metadata-fetch";
 
@@ -23,18 +25,24 @@ export function startDaemon(
   overrides: Partial<FolioConfig> = {},
 ): RunningDaemon {
   const config = loadConfig(overrides);
-  const calibreAvailable =
-    resolveCalibreBinary("ebook-convert", config.calibreBinDir) !== null;
 
   const repoLayer = makeLibraryRepoLayer(config.dbPath);
   const storageLayer = makeFileStorageLayer({
     booksDir: config.booksDir,
     coversDir: config.coversDir,
   });
+  const calibreLayer = makeCalibreConverterLayer(
+    config.calibreBinDir !== undefined
+      ? { calibreBinDir: config.calibreBinDir }
+      : {},
+  );
+  const transportLayer = makeKindleTransportLayer(
+    config.sshPassword !== undefined ? { sshPassword: config.sshPassword } : {},
+  );
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: config.dataDir,
     version: packageJson.version,
-    calibreAvailable,
+    defaultDeviceProfile: defaultDeviceProfileFromConfig(config),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -42,6 +50,8 @@ export function startDaemon(
         storageLayer,
         EpubExtractorLive,
         MetadataFetcherLive,
+        calibreLayer,
+        transportLayer,
       ),
     ),
   );
