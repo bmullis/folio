@@ -4,10 +4,10 @@
 
 **Blocked by:** 01: Workspace, strict TypeScript, @folio/schema, and Effect foundation
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `LibraryRepo` runs migrations idempotently and decodes all SQLite rows through `@folio/schema` without `as` casts or `!` assertions
-- [ ] HTTP daemon serves `GET /health`, `GET /api/facets`, `GET /api/books` (search, status/tag/author/series/collection/synced filters, sort, pagination), `GET /api/books/:id`, `POST /api/books`, `PATCH /api/books/:id`, and `DELETE /api/books/:id`
-- [ ] Request bodies and query params are validated via `@folio/schema` and return structured typed error responses on invalid input or missing Books
-- [ ] FTS5 search matches across title, authors, series, description, Tags, and ISBN and stays in sync on create, update, and delete
-- [ ] Behavior tests exercise the HTTP router end-to-end against real `:memory:` SQLite
+- [x] `LibraryRepo` runs migrations idempotently and decodes all SQLite rows through `@folio/schema` without `as` casts or `!` assertions
+- [x] HTTP daemon serves `GET /health`, `GET /api/facets`, `GET /api/books` (search, status/tag/author/series/collection/synced filters, sort, pagination), `GET /api/books/:id`, `POST /api/books`, `PATCH /api/books/:id`, and `DELETE /api/books/:id`
+- [x] Request bodies and query params are validated via `@folio/schema` and return structured typed error responses on invalid input or missing Books
+- [x] FTS5 search matches across title, authors, series, description, Tags, and ISBN and stays in sync on create, update, and delete
+- [x] Behavior tests exercise the HTTP router end-to-end against real `:memory:` SQLite
