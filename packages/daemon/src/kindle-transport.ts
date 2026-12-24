@@ -62,9 +62,12 @@ function normalizeRemoteRoot(remoteRoot: string): string {
   return withoutTrailing.length > 0 ? withoutTrailing : "/";
 }
 
-function sanitizeRemoteFileName(fileName: string): string {
+export function sanitizeRemoteFileName(fileName: string): string {
   const base = path.basename(fileName.trim());
-  return base.length > 0 ? base : "book.azw3";
+  if (base.length === 0 || base === "." || base === "..") {
+    return "book.azw3";
+  }
+  return base;
 }
 
 function isInsideDirectory(dirPath: string, candidatePath: string): boolean {
@@ -91,12 +94,19 @@ function hasSshConfigured(profile: DeviceProfile): boolean {
   return profile.sshHost !== null && profile.sshHost.trim().length > 0;
 }
 
-function resolveUsbTargetPath(
+export function resolveUsbTargetPath(
   profile: DeviceProfile,
   remotePath: string,
 ): string | null {
-  const expandedMount = path.resolve(expandHome(profile.usbMount.trim()));
-  const normalizedRoot = normalizeRemoteRoot(profile.remoteRoot);
+  const trimmedMount = profile.usbMount.trim();
+  if (trimmedMount.length === 0) {
+    return null;
+  }
+  const expandedMount = path.resolve(expandHome(trimmedMount));
+  const normalizedRoot = path.posix.resolve(
+    "/",
+    normalizeRemoteRoot(profile.remoteRoot),
+  );
   const trimmedRemote = remotePath.trim();
 
   if (trimmedRemote.length === 0) {
@@ -116,30 +126,47 @@ function resolveUsbTargetPath(
   return isInsideDirectory(expandedMount, candidate) ? candidate : null;
 }
 
-function resolveSshTargetPath(
+export function resolveSshTargetPath(
   profile: DeviceProfile,
   remotePath: string,
-): string {
-  const normalizedRoot = normalizeRemoteRoot(profile.remoteRoot);
+): string | null {
+  const normalizedRoot = path.posix.resolve(
+    "/",
+    normalizeRemoteRoot(profile.remoteRoot),
+  );
   const trimmedRemote = remotePath.trim();
+  if (trimmedRemote.length === 0) {
+    return null;
+  }
+
   const trimmedMount = profile.usbMount.trim();
+  let candidate: string;
 
   if (trimmedMount.length > 0) {
     const expandedMount = path.resolve(expandHome(trimmedMount));
     if (trimmedRemote.startsWith(`${expandedMount}${path.sep}`)) {
-      const rel = trimmedRemote
+      const relFromMount = trimmedRemote
         .slice(expandedMount.length + 1)
         .split(path.sep)
         .join("/");
-      return path.posix.join(normalizedRoot, rel);
+      candidate = path.posix.resolve(normalizedRoot, relFromMount);
+    } else if (trimmedRemote.startsWith("/")) {
+      candidate = path.posix.resolve(trimmedRemote);
+    } else {
+      candidate = path.posix.resolve(normalizedRoot, trimmedRemote);
     }
+  } else if (trimmedRemote.startsWith("/")) {
+    candidate = path.posix.resolve(trimmedRemote);
+  } else {
+    candidate = path.posix.resolve(normalizedRoot, trimmedRemote);
   }
 
-  if (trimmedRemote.startsWith("/")) {
-    return path.posix.normalize(trimmedRemote);
+  const rel = path.posix.relative(normalizedRoot, candidate);
+  if (rel === "" || rel.startsWith("..") || path.posix.isAbsolute(rel)) {
+    return null;
   }
 
-  return path.posix.join(normalizedRoot, trimmedRemote);
+  return candidate;
 }
 
 async function buildSshConnectConfig(
@@ -207,6 +234,10 @@ async function withSshClient<A>(
 
     client.on("error", (err) => {
       finishReject(err);
+    });
+
+    client.on("close", () => {
+      finishReject(new Error("SSH connection closed unexpectedly"));
     });
 
     client.connect(connectConfig);
@@ -461,6 +492,15 @@ function makeKindleTransport(
       }
 
       const targetPath = resolveSshTargetPath(profile, remotePath);
+      if (targetPath === null) {
+        return yield* Effect.fail(
+          new KindleTransportError({
+            message: `Refusing to delete path outside SSH remoteRoot: ${remotePath}`,
+            transport: "ssh",
+          }),
+        );
+      }
+
       yield* Effect.tryPromise({
         try: () =>
           withSftp(profile, config, async (sftp) => {

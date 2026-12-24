@@ -6,6 +6,7 @@ import { getCalibreSearchPaths, resolveCalibreBinary } from "./config";
 
 export interface CalibreConverterConfig {
   readonly calibreBinDir?: string;
+  readonly resolveBinary?: (bin: "ebook-convert") => string | null;
 }
 
 export interface CalibreConverterShape {
@@ -31,20 +32,20 @@ export const CALIBRE_INSTALL_GUIDANCE =
 function makeCalibreConverter(
   config: CalibreConverterConfig = {},
 ): CalibreConverterShape {
+  const locateBinary = (): string | null =>
+    config.resolveBinary !== undefined
+      ? config.resolveBinary("ebook-convert")
+      : resolveCalibreBinary("ebook-convert", config.calibreBinDir);
+
   const isAvailable = (): Effect.Effect<boolean> =>
-    Effect.sync(
-      () => resolveCalibreBinary("ebook-convert", config.calibreBinDir) !== null,
-    );
+    Effect.sync(() => locateBinary() !== null);
 
   const convert = (
     inputPath: string,
     outputPath: string,
   ): Effect.Effect<void, CalibreMissingError | ConversionError> =>
     Effect.gen(function* () {
-      const binaryPath = resolveCalibreBinary(
-        "ebook-convert",
-        config.calibreBinDir,
-      );
+      const binaryPath = locateBinary();
       if (binaryPath === null) {
         return yield* Effect.fail(
           new CalibreMissingError({

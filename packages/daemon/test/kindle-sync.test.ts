@@ -21,6 +21,7 @@ import {
 import {
   CalibreConverter,
   CALIBRE_INSTALL_GUIDANCE,
+  makeCalibreConverterLayer,
 } from "../src/calibre-converter";
 import {
   DEFAULT_DEVICE_PROFILE,
@@ -34,6 +35,9 @@ import { createRouter, type HttpRouter } from "../src/http-router";
 import {
   KindleTransport,
   KindleTransportLive,
+  resolveSshTargetPath,
+  resolveUsbTargetPath,
+  sanitizeRemoteFileName,
   type KindleTransportShape,
   type UploadResult,
 } from "../src/kindle-transport";
@@ -876,5 +880,111 @@ describe("Device Profile & Kindle Sync API", () => {
     expect(result.clippings).toContain("Sample Kindle Clipping");
     expect(result.existsBeforeDelete).toBe(true);
     expect(result.existsAfterDelete).toBe(false);
+  });
+
+  test("KindleTransport path confinement rejects traversal and external paths for USB and SSH, and sanitizes filenames", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "folio-confine-"));
+    cleanups.push(async () => {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    });
+
+    const usbMount = path.join(tempRoot, "KindleMount");
+    fs.mkdirSync(path.join(usbMount, "documents", "Folio"), { recursive: true });
+
+    const usbProfile: DeviceProfile = {
+      ...DEFAULT_DEVICE_PROFILE,
+      transport: "usb",
+      usbMount,
+      remoteRoot: "/mnt/us",
+    };
+
+    const sshProfile: DeviceProfile = {
+      ...DEFAULT_DEVICE_PROFILE,
+      transport: "ssh",
+      usbMount,
+      sshHost: "192.0.2.10",
+      remoteRoot: "/mnt/us",
+    };
+
+    // Valid confined paths resolve cleanly
+    expect(
+      resolveUsbTargetPath(usbProfile, "documents/Folio/book.azw3"),
+    ).toBe(path.join(usbMount, "documents", "Folio", "book.azw3"));
+    expect(
+      resolveUsbTargetPath(usbProfile, "/mnt/us/documents/Folio/book.azw3"),
+    ).toBe(path.join(usbMount, "documents", "Folio", "book.azw3"));
+    expect(
+      resolveSshTargetPath(sshProfile, "documents/Folio/book.azw3"),
+    ).toBe("/mnt/us/documents/Folio/book.azw3");
+    expect(
+      resolveSshTargetPath(sshProfile, "/mnt/us/documents/Folio/book.azw3"),
+    ).toBe("/mnt/us/documents/Folio/book.azw3");
+
+    // Traversal and external paths are rejected
+    const badPaths = [
+      "../../etc/passwd",
+      "/etc/passwd",
+      "/mnt/us/../../etc/passwd",
+      "/mnt/us",
+      "",
+    ];
+
+    for (const badPath of badPaths) {
+      expect(resolveUsbTargetPath(usbProfile, badPath)).toBeNull();
+      expect(resolveSshTargetPath(sshProfile, badPath)).toBeNull();
+
+      const usbExit = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const transport = yield* KindleTransport;
+          return yield* transport.deleteFile(usbProfile, badPath);
+        }).pipe(Effect.provide(KindleTransportLive)),
+      );
+      expect(usbExit._tag).toBe("Failure");
+
+      const sshExit = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const transport = yield* KindleTransport;
+          return yield* transport.deleteFile(sshProfile, badPath);
+        }).pipe(Effect.provide(KindleTransportLive)),
+      );
+      expect(sshExit._tag).toBe("Failure");
+    }
+
+    // sanitizeRemoteFileName guards against '.', '..', and empty names
+    expect(sanitizeRemoteFileName(".")).toBe("book.azw3");
+    expect(sanitizeRemoteFileName("..")).toBe("book.azw3");
+    expect(sanitizeRemoteFileName("")).toBe("book.azw3");
+    expect(sanitizeRemoteFileName("../nested/dune.azw3")).toBe("dune.azw3");
+  });
+
+  test("makeCalibreConverterLayer returns CalibreMissingError when ebook-convert is unavailable", async () => {
+    const missingLayer = makeCalibreConverterLayer({
+      calibreBinDir: "/nonexistent/calibre-bin-dir",
+      resolveBinary: () => null,
+    });
+
+    const available = await Effect.runPromise(
+      Effect.gen(function* () {
+        const converter = yield* CalibreConverter;
+        return yield* converter.isAvailable();
+      }).pipe(Effect.provide(missingLayer)),
+    );
+    expect(available).toBe(false);
+
+    const err = await Effect.runPromise(
+      Effect.gen(function* () {
+        const converter = yield* CalibreConverter;
+        return yield* Effect.flip(
+          converter.convert("/tmp/in.epub", "/tmp/out.azw3"),
+        );
+      }).pipe(Effect.provide(missingLayer)),
+    );
+    expect(err._tag).toBe("CalibreMissingError");
+    expect(err.message).toContain("ebook-convert");
+    if (err._tag === "CalibreMissingError") {
+      expect(err.searchedPaths).toContain(
+        "/nonexistent/calibre-bin-dir/ebook-convert",
+      );
+    }
   });
 });
