@@ -2,8 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export type TransportPreference = "auto" | "ssh" | "usb";
-export type ReaderMode = "stock" | "koreader";
+import type { ReaderMode, TransportPreference } from "@folio/schema";
+
+export type { ReaderMode, TransportPreference };
 
 export interface FolioConfig {
   dataDir: string;
@@ -75,6 +76,24 @@ export function loadConfig(overrides: Partial<FolioConfig> = {}): FolioConfig {
   ).toLowerCase();
   const readerMode: ReaderMode = readerRaw === "koreader" ? "koreader" : "stock";
 
+  const kindleName =
+    overrides.kindleName ?? (process.env.KINDLE_NAME || undefined);
+  const kindleHost =
+    overrides.kindleHost ?? (process.env.KINDLE_HOST || undefined);
+  const kindleMac =
+    overrides.kindleMac ?? (process.env.KINDLE_MAC || undefined);
+  const sshKeyPath =
+    sshKeyExpanded && fs.existsSync(sshKeyExpanded)
+      ? sshKeyExpanded
+      : undefined;
+  const sshPassword =
+    overrides.sshPassword ?? (process.env.KINDLE_SSH_PASSWORD || undefined);
+  const calibreBinDir =
+    overrides.calibreBinDir ??
+    (process.env.CALIBRE_BIN_DIR
+      ? expandHome(process.env.CALIBRE_BIN_DIR)
+      : undefined);
+
   return {
     dataDir,
     dbPath: overrides.dbPath ?? path.join(dataDir, "folio.db"),
@@ -84,19 +103,15 @@ export function loadConfig(overrides: Partial<FolioConfig> = {}): FolioConfig {
     daemonPort:
       overrides.daemonPort ??
       (Number.parseInt(process.env.FOLIO_PORT ?? "4747", 10) || 4747),
-    kindleName: overrides.kindleName ?? (process.env.KINDLE_NAME || undefined),
-    kindleHost: overrides.kindleHost ?? (process.env.KINDLE_HOST || undefined),
-    kindleMac: overrides.kindleMac ?? (process.env.KINDLE_MAC || undefined),
+    ...(kindleName !== undefined ? { kindleName } : {}),
+    ...(kindleHost !== undefined ? { kindleHost } : {}),
+    ...(kindleMac !== undefined ? { kindleMac } : {}),
     sshPort:
       overrides.sshPort ??
       (Number.parseInt(process.env.KINDLE_SSH_PORT ?? "2222", 10) || 2222),
     sshUser: overrides.sshUser ?? process.env.KINDLE_SSH_USER ?? "root",
-    sshKeyPath:
-      sshKeyExpanded && fs.existsSync(sshKeyExpanded)
-        ? sshKeyExpanded
-        : undefined,
-    sshPassword:
-      overrides.sshPassword ?? (process.env.KINDLE_SSH_PASSWORD || undefined),
+    ...(sshKeyPath !== undefined ? { sshKeyPath } : {}),
+    ...(sshPassword !== undefined ? { sshPassword } : {}),
     remoteRoot:
       overrides.remoteRoot ?? process.env.KINDLE_REMOTE_ROOT ?? "/mnt/us",
     usbMount: expandHome(
@@ -104,10 +119,6 @@ export function loadConfig(overrides: Partial<FolioConfig> = {}): FolioConfig {
     ),
     transport,
     readerMode,
-    calibreBinDir:
-      overrides.calibreBinDir ??
-      (process.env.CALIBRE_BIN_DIR
-        ? expandHome(process.env.CALIBRE_BIN_DIR)
-        : undefined),
+    ...(calibreBinDir !== undefined ? { calibreBinDir } : {}),
   };
 }

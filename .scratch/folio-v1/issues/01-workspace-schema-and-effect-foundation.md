@@ -6,9 +6,9 @@
 
 **Status:** ready-for-agent
 
-- [ ] Root workspace manages `@folio/schema`, `@folio/daemon`, and `apps/desktop` with a single root lockfile and working `bun run typecheck` and `bun test` scripts
-- [ ] Shared strict TypeScript base enables `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, and `noImplicitOverride` across all packages
-- [ ] `@folio/schema` defines Effect Schemas for `Book`, `BookFormat`, `Collection`, `Highlight`, `LibraryFacets`, `MetadataCandidate`, `DeviceProfile`, `DeviceSync`, `SyncStatus`, API request/response payloads, and tagged domain errors
-- [ ] `zod` is removed from dependencies and replaced by `effect`
-- [ ] `README.md` and `CONTRIBUTING.md` document local setup, architecture, verification commands, and open-source contribution guidelines with zero personal device data or local paths
-- [ ] Unit tests verify schema encode/decode round-trips and rejection of invalid payloads
+- [x] Root workspace manages `@folio/schema`, `@folio/daemon`, and `apps/desktop` with a single root lockfile and working `bun run typecheck` and `bun test` scripts
+- [x] Shared strict TypeScript base enables `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, and `noImplicitOverride` across all packages
+- [x] `@folio/schema` defines Effect Schemas for `Book`, `BookFormat`, `Collection`, `Highlight`, `LibraryFacets`, `MetadataCandidate`, `DeviceProfile`, `DeviceSync`, `SyncStatus`, API request/response payloads, and tagged domain errors
+- [x] `zod` is removed from dependencies and replaced by `effect`
+- [x] `README.md` and `CONTRIBUTING.md` document local setup, architecture, verification commands, and open-source contribution guidelines with zero personal device data or local paths
+- [x] Unit tests verify schema encode/decode round-trips and rejection of invalid payloads

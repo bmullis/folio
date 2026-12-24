@@ -1,4 +1,7 @@
 {
-  "extends": "nitro-ui-cli/tsconfig.json",
+  "extends": ["../../tsconfig.base.json", "nitro-ui-cli/tsconfig.json"],
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": false
+  },
   "include": ["src"]
 }
