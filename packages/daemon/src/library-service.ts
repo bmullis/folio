@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Either, Layer } from "effect";
 import {
   DatabaseError,
+  StorageError,
   ValidationError,
   type ApplyMetadataInput,
   type Book,
@@ -25,6 +26,8 @@ import {
   type ImportBookResponse,
   type ImportClippingsInput,
   type ImportClippingsResult,
+  type ImportFolderFileOutcome,
+  type ImportFolderResult,
   type KindleTransportError,
   type LibraryFacets,
   type ListBooksQuery,
@@ -33,7 +36,6 @@ import {
   type MetadataFetchError,
   type MetadataSearchQuery,
   type ReadingProgress,
-  type StorageError,
   type SyncBookInput,
   type SyncStatus,
   type UpdateBookInput,
@@ -78,6 +80,14 @@ export type ImportBookServiceInput =
       readonly tags?: ReadonlyArray<string>;
     };
 
+export interface ImportFolderServiceInput {
+  readonly dirPath: string;
+  readonly recursive?: boolean;
+  readonly dryRun?: boolean;
+  readonly tags?: ReadonlyArray<string>;
+  readonly collectionIds?: ReadonlyArray<number>;
+}
+
 export interface LibraryServiceShape {
   readonly listBooks: (
     query?: Partial<ListBooksQuery>,
@@ -99,6 +109,12 @@ export interface LibraryServiceShape {
     input: ImportBookServiceInput,
   ) => Effect.Effect<
     ImportBookResponse,
+    ValidationError | StorageError | DatabaseError
+  >;
+  readonly importFolder: (
+    input: ImportFolderServiceInput,
+  ) => Effect.Effect<
+    ImportFolderResult,
     ValidationError | StorageError | DatabaseError
   >;
   readonly previewCalibreImport: (
@@ -240,6 +256,97 @@ export class LibraryService extends Context.Tag(
 
 const STOCK_KINDLE_FORMATS = ["azw3", "kfx", "mobi", "pdf"] as const;
 const KOREADER_FORMATS = ["epub", "azw3", "kfx", "mobi", "pdf"] as const;
+const SUPPORTED_EBOOK_EXTENSIONS = new Set([
+  ".epub",
+  ".pdf",
+  ".azw3",
+  ".mobi",
+  ".kfx",
+]);
+
+function isInsideOrSameDirectory(
+  rootRealPath: string,
+  candidateRealPath: string,
+): boolean {
+  const rel = path.relative(rootRealPath, candidateRealPath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+async function scanFolderForEbooks(
+  resolvedRoot: string,
+  realRoot: string,
+  recursive: boolean,
+): Promise<ReadonlyArray<string>> {
+  const candidates: string[] = [];
+  const visitedDirs = new Set<string>([realRoot]);
+
+  const walk = async (dir: string, isRoot: boolean): Promise<void> => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if (isRoot) {
+        throw err;
+      }
+      return;
+    }
+
+    for (const entry of entries) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        let realTarget: string;
+        let targetStat;
+        try {
+          realTarget = await fs.realpath(entryPath);
+          targetStat = await fs.stat(realTarget);
+        } catch {
+          continue;
+        }
+        if (!isInsideOrSameDirectory(realRoot, realTarget)) {
+          continue;
+        }
+        if (targetStat.isDirectory()) {
+          if (recursive && !visitedDirs.has(realTarget)) {
+            visitedDirs.add(realTarget);
+            await walk(entryPath, false);
+          }
+        } else if (targetStat.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (SUPPORTED_EBOOK_EXTENSIONS.has(ext)) {
+            candidates.push(entryPath);
+          }
+        }
+      } else if (entry.isDirectory()) {
+        if (!recursive) {
+          continue;
+        }
+        let realSubdir: string;
+        try {
+          realSubdir = await fs.realpath(entryPath);
+        } catch {
+          continue;
+        }
+        if (
+          !isInsideOrSameDirectory(realRoot, realSubdir) ||
+          visitedDirs.has(realSubdir)
+        ) {
+          continue;
+        }
+        visitedDirs.add(realSubdir);
+        await walk(entryPath, false);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (SUPPORTED_EBOOK_EXTENSIONS.has(ext)) {
+          candidates.push(entryPath);
+        }
+      }
+    }
+  };
+
+  await walk(resolvedRoot, true);
+  candidates.sort((a, b) => a.localeCompare(b));
+  return candidates;
+}
 
 function findFormatByPriority(
   formats: ReadonlyArray<BookFormat>,
@@ -601,6 +708,197 @@ export function makeLibraryServiceLayer(
           return { book: hydrated, deduplicated: false };
         });
 
+      const importFolder = (
+        input: ImportFolderServiceInput,
+      ): Effect.Effect<
+        ImportFolderResult,
+        ValidationError | StorageError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const trimmedDir = input.dirPath.trim();
+          if (trimmedDir.length === 0) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: "Directory path is required",
+                field: "dirPath",
+              }),
+            );
+          }
+
+          const resolvedDir = path.resolve(trimmedDir);
+          const stat = yield* Effect.tryPromise({
+            try: () => fs.stat(resolvedDir),
+            catch: () =>
+              new ValidationError({
+                message: `Directory does not exist or is not accessible: ${resolvedDir}`,
+                field: "dirPath",
+              }),
+          });
+
+          if (!stat.isDirectory()) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Path is not a directory: ${resolvedDir}`,
+                field: "dirPath",
+              }),
+            );
+          }
+
+          const realRoot = yield* Effect.tryPromise({
+            try: () => fs.realpath(resolvedDir),
+            catch: (cause) =>
+              new StorageError({
+                message: cause instanceof Error ? cause.message : String(cause),
+                path: resolvedDir,
+              }),
+          });
+
+          const recursive = input.recursive ?? false;
+          const dryRun = input.dryRun ?? false;
+
+          const candidateFiles = yield* Effect.tryPromise({
+            try: () => scanFolderForEbooks(resolvedDir, realRoot, recursive),
+            catch: (cause) =>
+              new StorageError({
+                message: cause instanceof Error ? cause.message : String(cause),
+                path: resolvedDir,
+              }),
+          });
+
+          const files: ImportFolderFileOutcome[] = [];
+          let imported = 0;
+          let skippedDuplicates = 0;
+          let failed = 0;
+
+          if (dryRun) {
+            const seenHashes = new Set<string>();
+            for (const filePath of candidateFiles) {
+              const format = normalizeFormatExtension(path.extname(filePath));
+              const readOutcome = yield* Effect.either(
+                storage.readFile(filePath),
+              );
+              if (Either.isLeft(readOutcome)) {
+                failed += 1;
+                files.push({
+                  filePath,
+                  format,
+                  status: "failed",
+                  error: readOutcome.left.message,
+                });
+                continue;
+              }
+
+              const bytes = readOutcome.right;
+              if (bytes.byteLength === 0) {
+                failed += 1;
+                files.push({
+                  filePath,
+                  format,
+                  status: "failed",
+                  error: "Imported file is empty",
+                });
+                continue;
+              }
+
+              const sha256 = storage.hashBytes(bytes);
+              const existingFormat = yield* repo.findFormatBySha256(sha256);
+              if (existingFormat !== null) {
+                const existingBook = yield* repo
+                  .getBook(existingFormat.bookId)
+                  .pipe(
+                    Effect.catchTag("BookNotFoundError", () =>
+                      Effect.succeed(null),
+                    ),
+                  );
+                if (existingBook !== null) {
+                  skippedDuplicates += 1;
+                  files.push({
+                    filePath,
+                    format,
+                    status: "skipped_duplicate",
+                    bookId: existingBook.id,
+                    title: existingBook.title,
+                  });
+                  continue;
+                }
+              }
+
+              if (seenHashes.has(sha256)) {
+                skippedDuplicates += 1;
+                files.push({
+                  filePath,
+                  format,
+                  status: "skipped_duplicate",
+                });
+                continue;
+              }
+
+              seenHashes.add(sha256);
+              imported += 1;
+              files.push({
+                filePath,
+                format,
+                status: "would_import",
+              });
+            }
+          } else {
+            for (const filePath of candidateFiles) {
+              const format = normalizeFormatExtension(path.extname(filePath));
+              const outcome = yield* Effect.either(
+                importBook({
+                  kind: "filePath",
+                  filePath,
+                  ...(input.tags !== undefined ? { tags: input.tags } : {}),
+                  ...(input.collectionIds !== undefined
+                    ? { collectionIds: input.collectionIds }
+                    : {}),
+                }),
+              );
+
+              if (Either.isLeft(outcome)) {
+                failed += 1;
+                files.push({
+                  filePath,
+                  format,
+                  status: "failed",
+                  error: outcome.left.message,
+                });
+                continue;
+              }
+
+              if (outcome.right.deduplicated) {
+                skippedDuplicates += 1;
+                files.push({
+                  filePath,
+                  format,
+                  status: "skipped_duplicate",
+                  bookId: outcome.right.book.id,
+                  title: outcome.right.book.title,
+                });
+              } else {
+                imported += 1;
+                files.push({
+                  filePath,
+                  format,
+                  status: "imported",
+                  bookId: outcome.right.book.id,
+                  title: outcome.right.book.title,
+                });
+              }
+            }
+          }
+
+          return {
+            dirPath: resolvedDir,
+            dryRun,
+            scanned: candidateFiles.length,
+            imported,
+            skippedDuplicates,
+            failed,
+            files,
+          };
+        });
+
       const getDeviceProfile = (): Effect.Effect<DeviceProfile, DatabaseError> =>
         repo
           .getDeviceProfile()
@@ -903,6 +1201,7 @@ export function makeLibraryServiceLayer(
         updateBook: (id, input) => repo.updateBook(id, input),
         deleteBook,
         importBook,
+        importFolder,
         previewCalibreImport: (calibreDir) =>
           calibreImporter.preview(calibreDir),
         importCalibreLibrary: (calibreDir) =>

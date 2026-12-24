@@ -1,5 +1,9 @@
 import { Schema } from "effect";
-import { UpdateBookInput } from "./api";
+import {
+  ApplyMetadataInput,
+  UpdateBookInput,
+  UpdateReadingProgressInput,
+} from "./api";
 import {
   Book,
   Collection,
@@ -27,11 +31,68 @@ export const McpGetBookInput = Schema.Struct({
 });
 export type McpGetBookInput = typeof McpGetBookInput.Type;
 
+export const McpDeleteBookInput = Schema.Struct({
+  bookId: PositiveInt,
+});
+export type McpDeleteBookInput = typeof McpDeleteBookInput.Type;
+
 export const McpUpdateBookInput = Schema.Struct({
   bookId: PositiveInt,
   ...UpdateBookInput.fields,
 });
 export type McpUpdateBookInput = typeof McpUpdateBookInput.Type;
+
+export const McpImportBookInput = Schema.Struct({
+  filePath: NonEmptyTrimmedString,
+  tags: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
+  collectionIds: Schema.optionalWith(Schema.Array(PositiveInt), {
+    exact: true,
+  }),
+});
+export type McpImportBookInput = typeof McpImportBookInput.Type;
+
+export const McpImportFolderInput = Schema.Struct({
+  dirPath: NonEmptyTrimmedString,
+  recursive: Schema.optionalWith(Schema.Boolean, {
+    exact: true,
+    default: () => false,
+  }),
+  dryRun: Schema.optionalWith(Schema.Boolean, {
+    exact: true,
+    default: () => false,
+  }),
+  tags: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
+  collectionIds: Schema.optionalWith(Schema.Array(PositiveInt), {
+    exact: true,
+  }),
+});
+export type McpImportFolderInput = typeof McpImportFolderInput.Type;
+export type McpImportFolderInputEncoded = typeof McpImportFolderInput.Encoded;
+
+export const McpApplyMetadataInput = Schema.Struct({
+  bookId: PositiveInt,
+  ...ApplyMetadataInput.fields,
+});
+export type McpApplyMetadataInput = typeof McpApplyMetadataInput.Type;
+export type McpApplyMetadataInputEncoded = typeof McpApplyMetadataInput.Encoded;
+
+export const McpDeleteHighlightInput = Schema.Struct({
+  highlightId: PositiveInt,
+});
+export type McpDeleteHighlightInput = typeof McpDeleteHighlightInput.Type;
+
+export const McpDeleteHighlightOutput = Schema.Struct({
+  deleted: Schema.Literal(true),
+  highlightId: PositiveInt,
+});
+export type McpDeleteHighlightOutput = typeof McpDeleteHighlightOutput.Type;
+
+export const McpUpdateReadingProgressInput = Schema.Struct({
+  bookId: PositiveInt,
+  ...UpdateReadingProgressInput.fields,
+});
+export type McpUpdateReadingProgressInput =
+  typeof McpUpdateReadingProgressInput.Type;
 
 export const ManageCollectionAction = Schema.Literal(
   "create",

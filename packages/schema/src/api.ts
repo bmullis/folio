@@ -127,6 +127,35 @@ export const ImportBookResponse = Schema.Struct({
 });
 export type ImportBookResponse = typeof ImportBookResponse.Type;
 
+export const ImportFolderFileStatus = Schema.Literal(
+  "imported",
+  "would_import",
+  "skipped_duplicate",
+  "failed",
+);
+export type ImportFolderFileStatus = typeof ImportFolderFileStatus.Type;
+
+export const ImportFolderFileOutcome = Schema.Struct({
+  filePath: Schema.NonEmptyString,
+  format: Schema.NonEmptyString,
+  status: ImportFolderFileStatus,
+  bookId: Schema.optionalWith(Schema.Int, { exact: true }),
+  title: Schema.optionalWith(Schema.String, { exact: true }),
+  error: Schema.optionalWith(Schema.String, { exact: true }),
+});
+export type ImportFolderFileOutcome = typeof ImportFolderFileOutcome.Type;
+
+export const ImportFolderResult = Schema.Struct({
+  dirPath: Schema.NonEmptyString,
+  dryRun: Schema.Boolean,
+  scanned: NonNegativeInt,
+  imported: NonNegativeInt,
+  skippedDuplicates: NonNegativeInt,
+  failed: NonNegativeInt,
+  files: Schema.Array(ImportFolderFileOutcome),
+});
+export type ImportFolderResult = typeof ImportFolderResult.Type;
+
 export const CreateCollectionInput = Schema.Struct({
   name: NonEmptyTrimmedString,
   symbolName: Schema.optionalWith(NonEmptyTrimmedString, {
