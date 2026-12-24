@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@folio/schema": "workspace:*",
+    "app-foliodaemon": "workspace:*",
     "effect": "^3.14.0",
     "nitro-links": "0.6.1",
     "nitro-networking": "0.6.1",

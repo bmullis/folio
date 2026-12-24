@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "classes": {
+    "FolioDaemon": {
+      "apple": {
+        "implementation": {
+          "className": "HybridFolioDaemon"
+        },
+        "language": "swift"
+      }
+    }
+  }
+}

@@ -4,33 +4,53 @@ import {
   isDesktopSupported,
 } from "nitro-ui-desktop";
 import { Text, View } from "nitro-ui-renderer";
+import {
+  formatConnectionBannerContent,
+  type DaemonSupervisorStatus,
+} from "../native/daemon-supervisor";
 import type { DaemonConnectionState } from "../state/library-state";
 import type { FolioTheme } from "./theme";
 
 export interface ConnectionBannerProps {
   readonly connectionState: DaemonConnectionState;
   readonly errorMessage: string | null;
+  readonly supervisorStatus: DaemonSupervisorStatus | null;
+  readonly bridgeAvailable: boolean;
+  readonly isRestarting: boolean;
   readonly onRetry: () => void;
+  readonly onRestartDaemon: () => void;
   readonly theme: FolioTheme;
 }
 
 export function ConnectionBanner({
   connectionState,
   errorMessage,
+  supervisorStatus,
+  bridgeAvailable,
+  isRestarting,
   onRetry,
+  onRestartDaemon,
   theme,
 }: ConnectionBannerProps) {
-  if (connectionState === "connected") {
+  const vm = formatConnectionBannerContent({
+    connectionState,
+    errorMessage,
+    supervisorStatus,
+    bridgeAvailable,
+    isRestarting,
+  });
+
+  if (!vm.visible) {
     return null;
   }
 
-  const isChecking = connectionState === "connecting";
+  const isInfo = vm.tone === "info";
 
   return (
     <View
       style={{
-        background: isChecking ? theme.accentMuted : theme.dangerBg,
-        borderColor: isChecking ? theme.border : theme.dangerBorder,
+        background: isInfo ? theme.accentMuted : theme.dangerBg,
+        borderColor: isInfo ? theme.border : theme.dangerBorder,
       }}
       layout={{
         flexDirection: "row",
@@ -50,45 +70,56 @@ export function ConnectionBanner({
           gap: 10,
         }}
       >
-        {isChecking && isDesktopSupported() ? (
+        {vm.showSpinner && isDesktopSupported() ? (
           <ProgressIndicator
             variant="spinner"
             indeterminate
             size="small"
-            accessibilityLabel="Connecting to Folio daemon"
+            accessibilityLabel={vm.headline}
           />
         ) : null}
         <View layout={{ flex: 1, gap: 2 }}>
           <Text
             fontSize={13}
             fontWeight="semibold"
-            color={isChecking ? theme.textPrimary : theme.dangerText}
+            color={isInfo ? theme.textPrimary : theme.dangerText}
             numberOfLines={1}
           >
-            {isChecking
-              ? "Connecting to Folio daemon..."
-              : "Folio daemon is not running — run `bun run daemon`"}
+            {vm.headline}
           </Text>
-          {!isChecking && errorMessage !== null ? (
+          {vm.detail !== null ? (
             <Text
               fontSize={12}
               color={theme.textSecondary}
               numberOfLines={1}
             >
-              {errorMessage}
+              {vm.detail}
             </Text>
           ) : null}
         </View>
       </View>
 
       {isDesktopSupported() ? (
-        <Button
-          title="Retry"
-          symbolName="arrow.clockwise"
-          size="small"
-          disabled={isChecking}
-          onPress={onRetry}
-        />
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {vm.showRestartButton ? (
+            <Button
+              title="Restart Daemon"
+              symbolName="arrow.triangle.2.circlepath"
+              size="small"
+              disabled={vm.restartDisabled}
+              onPress={onRestartDaemon}
+            />
+          ) : null}
+          {vm.showRetryButton ? (
+            <Button
+              title="Retry"
+              symbolName="arrow.clockwise"
+              size="small"
+              disabled={vm.retryDisabled}
+              onPress={onRetry}
+            />
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
