@@ -1,0 +1,9 @@
+{
+  "name": "desktop",
+  "product": "desktop",
+  "bundleId": "com.example.desktop",
+  "version": "1.0.0",
+  "buildNumber": "1",
+  "minimumMacOS": "13.0",
+  "icon": "macos/AppIcon.icns"
+}

@@ -1,0 +1,15 @@
+{
+  "name": "folio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Folio — a modern native macOS Calibre replacement built with NitroUI Desktop, SQLite FTS5, MCP, and wireless Kindle sync.",
+  "scripts": {
+    "daemon": "bun --cwd packages/daemon run dev",
+    "mcp": "bun --cwd packages/daemon run mcp",
+    "desktop:start": "bun --cwd apps/desktop run macos:start",
+    "desktop:run": "bun --cwd apps/desktop run macos",
+    "desktop:build": "bun --cwd apps/desktop run macos:build",
+    "test": "bun --cwd packages/daemon test",
+    "typecheck": "bun --cwd packages/daemon run typecheck && bun --cwd apps/desktop run typecheck"
+  }
+}
