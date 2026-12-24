@@ -1,4 +1,4 @@
-import type { ReadingStatus } from "@folio/schema";
+import type { ClippingType, ReadingStatus } from "@folio/schema";
 
 export interface FolioTheme {
   readonly isDark: boolean;
@@ -113,6 +113,32 @@ export function getReadingStatusBadge(
     case "unread":
       return {
         label: "Unread",
+        bg: isDark ? "#333338" : "#ececf0",
+        fg: isDark ? "#b4b4bc" : "#55555c",
+      };
+  }
+}
+
+export function getClippingTypeBadge(
+  clippingType: ClippingType,
+  isDark: boolean,
+): { readonly label: string; readonly bg: string; readonly fg: string } {
+  switch (clippingType) {
+    case "highlight":
+      return {
+        label: "Highlight",
+        bg: isDark ? "#3d3316" : "#fef7d6",
+        fg: isDark ? "#ffd666" : "#8a6100",
+      };
+    case "note":
+      return {
+        label: "Note",
+        bg: isDark ? "#1a3554" : "#e5f1ff",
+        fg: isDark ? "#66b2ff" : "#0059b3",
+      };
+    case "bookmark":
+      return {
+        label: "Bookmark",
         bg: isDark ? "#333338" : "#ececf0",
         fg: isDark ? "#b4b4bc" : "#55555c",
       };

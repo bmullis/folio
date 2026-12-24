@@ -42,6 +42,7 @@ describe("sidebarSelectionToId & parseSidebarSelectionId", () => {
       { kind: "status", status: "finished" },
       { kind: "synced" },
       { kind: "highlights" },
+      { kind: "kindle" },
       { kind: "collection", collectionId: 42 },
       { kind: "author", author: "Author: With Colon" },
       { kind: "series", series: "Series: Part 1" },
@@ -151,10 +152,18 @@ describe("buildListBooksQuery", () => {
     });
   });
 
-  test("returns null for highlights selection", () => {
+  test("returns null for highlights and kindle selections", () => {
     expect(
       buildListBooksQuery({
         selection: { kind: "highlights" },
+        searchQuery: "quote",
+        sortBy: "updated_at",
+        sortDir: "desc",
+      }),
+    ).toBeNull();
+    expect(
+      buildListBooksQuery({
+        selection: { kind: "kindle" },
         searchQuery: "quote",
         sortBy: "updated_at",
         sortDir: "desc",

@@ -4,8 +4,10 @@ import type {
   Book,
   BookSortField,
   CollectionFacet,
+  ListHighlightsQueryEncoded,
   MetadataSearchQueryEncoded,
   UpdateBookInput,
+  UpdateDeviceProfileInput,
 } from "@folio/schema";
 import {
   Button,
@@ -25,8 +27,9 @@ import { BookInspector } from "./components/BookInspector";
 import { CollectionManagerBar } from "./components/CollectionManagerBar";
 import { ConnectionBanner } from "./components/ConnectionBanner";
 import { EnrichmentPicker } from "./components/EnrichmentPicker";
-import { HighlightsPlaceholder } from "./components/HighlightsPlaceholder";
+import { HighlightsView } from "./components/HighlightsView";
 import { ImportBookBar } from "./components/ImportBookBar";
+import { KindleSettingsView } from "./components/KindleSettingsView";
 import { LibraryGrid } from "./components/LibraryGrid";
 import { LibraryList } from "./components/LibraryList";
 import { LibrarySidebar } from "./components/LibrarySidebar";
@@ -36,6 +39,7 @@ import {
   enrichmentReducer,
   type CollectionDialogState,
 } from "./state/inspector-state";
+import { formatKindleSyncError } from "./state/kindle-highlights-state";
 import {
   BOOK_SORT_OPTIONS,
   buildListBooksQuery,
@@ -248,6 +252,149 @@ export function App() {
     [client, dispatchEnrichmentSafe, refreshFacets],
   );
 
+  const handleSyncBookToKindle = useCallback(
+    async (bookId: number) => {
+      try {
+        const updated = await client.syncBookToKindle(bookId);
+        dispatch({ type: "BOOK_UPDATED", book: updated });
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        return { ok: false, error: formatKindleSyncError(error) };
+      }
+    },
+    [client, refreshFacets],
+  );
+
+  const handleUnsyncBookFromKindle = useCallback(
+    async (bookId: number) => {
+      try {
+        const updated = await client.unsyncBookFromKindle(bookId);
+        dispatch({ type: "BOOK_UPDATED", book: updated });
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        return { ok: false, error: formatKindleSyncError(error) };
+      }
+    },
+    [client, refreshFacets],
+  );
+
+  const handleListHighlights = useCallback(
+    async (query: Partial<ListHighlightsQueryEncoded>) => {
+      try {
+        return await client.listHighlights(query);
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        throw error;
+      }
+    },
+    [client],
+  );
+
+  const handleImportClippingsFromDevice = useCallback(async () => {
+    try {
+      const result = await client.importClippings({ source: "device" });
+      await refreshFacets();
+      return result;
+    } catch (error) {
+      if (error instanceof DaemonConnectionError) {
+        dispatch({ type: "CONNECTION_FAILED", message: error.message });
+      }
+      throw error;
+    }
+  }, [client, refreshFacets]);
+
+  const handleImportClippingsFromText = useCallback(
+    async (rawText: string) => {
+      try {
+        const result = await client.importClippings({
+          source: "text",
+          rawText,
+        });
+        await refreshFacets();
+        return result;
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        throw error;
+      }
+    },
+    [client, refreshFacets],
+  );
+
+  const handleDeleteHighlight = useCallback(
+    async (highlightId: number) => {
+      try {
+        await client.deleteHighlight(highlightId);
+        await refreshFacets();
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        throw error;
+      }
+    },
+    [client, refreshFacets],
+  );
+
+  const handleOpenBookFromHighlight = useCallback((bookId: number) => {
+    dispatch({ type: "SET_SEARCH_QUERY", searchQuery: "" });
+    dispatch({ type: "SELECT_SIDEBAR", selection: { kind: "all" } });
+    dispatch({ type: "SELECT_BOOK", bookId });
+  }, []);
+
+  const handleLoadDeviceProfile = useCallback(async () => {
+    try {
+      return await client.getDeviceProfile();
+    } catch (error) {
+      if (error instanceof DaemonConnectionError) {
+        dispatch({ type: "CONNECTION_FAILED", message: error.message });
+      }
+      throw error;
+    }
+  }, [client]);
+
+  const handleSaveDeviceProfile = useCallback(
+    async (input: UpdateDeviceProfileInput) => {
+      try {
+        return await client.updateDeviceProfile(input);
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        throw error;
+      }
+    },
+    [client],
+  );
+
+  const handleTestDeviceStatus = useCallback(async () => {
+    try {
+      return await client.getDeviceStatus();
+    } catch (error) {
+      if (error instanceof DaemonConnectionError) {
+        dispatch({ type: "CONNECTION_FAILED", message: error.message });
+      }
+      throw error;
+    }
+  }, [client]);
+
+  const handleOpenKindleSettings = useCallback(() => {
+    dispatch({ type: "SELECT_SIDEBAR", selection: { kind: "kindle" } });
+  }, []);
+
   const handleOpenEnrichment = useCallback(
     (book: Book) => {
       setShowImportBar(false);
@@ -457,6 +604,9 @@ export function App() {
     [],
   );
 
+  const isNonBookView =
+    state.selection.kind === "highlights" || state.selection.kind === "kindle";
+
   const toolbarItems = useMemo<ToolbarItemConfig[]>(
     () => [
       {
@@ -466,6 +616,13 @@ export function App() {
         tooltip: "Import an ebook into your Library",
         symbolName: "plus",
         disabled: state.connectionState !== "connected",
+      },
+      {
+        id: "kindle-settings",
+        kind: "button",
+        label: "Kindle",
+        tooltip: "Kindle Sync & Device Profile Settings",
+        symbolName: "gearshape",
       },
       {
         id: "refresh",
@@ -483,7 +640,7 @@ export function App() {
         symbolName: "arrow.up.arrow.down",
         menuItems: sortMenuItems,
         selectedMenuItemId: state.sortBy,
-        disabled: state.selection.kind === "highlights",
+        disabled: isNonBookView,
       },
       {
         id: "sort-dir",
@@ -494,7 +651,7 @@ export function App() {
             ? "Sort ascending (click to reverse)"
             : "Sort descending (click to reverse)",
         symbolName: state.sortDir === "asc" ? "arrow.up" : "arrow.down",
-        disabled: state.selection.kind === "highlights",
+        disabled: isNonBookView,
       },
       {
         id: "view-mode",
@@ -513,7 +670,7 @@ export function App() {
           },
         ],
         selectedSegmentIndex: state.viewMode === "grid" ? 0 : 1,
-        disabled: state.selection.kind === "highlights",
+        disabled: isNonBookView,
       },
       {
         id: "search",
@@ -524,7 +681,7 @@ export function App() {
     ],
     [
       state.connectionState,
-      state.selection.kind,
+      isNonBookView,
       state.sortBy,
       state.sortDir,
       state.viewMode,
@@ -552,17 +709,19 @@ export function App() {
       ? "Daemon disconnected"
       : state.selection.kind === "highlights"
         ? `${state.facets?.highlightsCount ?? 0} highlights`
-        : `${state.books.length} ${state.books.length === 1 ? "book" : "books"}`;
+        : state.selection.kind === "kindle"
+          ? `${state.facets?.syncedCount ?? 0} synced to Kindle`
+          : `${state.books.length} ${state.books.length === 1 ? "book" : "books"}`;
 
   const collectionBarHasDefaultButton =
     collectionDialog.mode === "create" || collectionDialog.mode === "rename";
-  const inspectorIsPrimaryDefault =
-    !enrichmentState.open && !collectionBarHasDefaultButton && !showImportBar;
+  const hasOverlayDefaultButton =
+    enrichmentState.open || collectionBarHasDefaultButton || showImportBar;
+  const inspectorIsPrimaryDefault = !hasOverlayDefaultButton;
   const emptyImportIsPrimaryDefault =
-    !enrichmentState.open &&
-    !collectionBarHasDefaultButton &&
-    !showImportBar &&
-    selectedBook === null;
+    !hasOverlayDefaultButton && selectedBook === null;
+  const highlightsIsPrimaryDefault = !hasOverlayDefaultButton;
+  const kindleSettingsIsPrimaryDefault = !hasOverlayDefaultButton;
 
   return (
     <View
@@ -579,6 +738,11 @@ export function App() {
               setCollectionDialog({ mode: "closed" });
               dispatchEnrichmentSafe({ type: "CLOSE" });
               setShowImportBar((open) => !open);
+            } else if (itemId === "kindle-settings") {
+              dispatch({
+                type: "SELECT_SIDEBAR",
+                selection: { kind: "kindle" },
+              });
             } else if (itemId === "refresh") {
               void checkHealthAndFacets();
               setRefreshToken((n) => n + 1);
@@ -711,8 +875,27 @@ export function App() {
           />
 
           {state.selection.kind === "highlights" ? (
-            <HighlightsPlaceholder
-              highlightsCount={state.facets?.highlightsCount ?? 0}
+            <HighlightsView
+              connected={state.connectionState === "connected"}
+              books={state.books}
+              refreshToken={refreshToken}
+              isPrimaryDefaultButton={highlightsIsPrimaryDefault}
+              onListHighlights={handleListHighlights}
+              onImportFromDevice={handleImportClippingsFromDevice}
+              onImportFromText={handleImportClippingsFromText}
+              onDeleteHighlight={handleDeleteHighlight}
+              onOpenBook={handleOpenBookFromHighlight}
+              theme={theme}
+            />
+          ) : state.selection.kind === "kindle" ? (
+            <KindleSettingsView
+              connected={state.connectionState === "connected"}
+              refreshToken={refreshToken}
+              isPrimaryDefaultButton={kindleSettingsIsPrimaryDefault}
+              onLoadProfile={handleLoadDeviceProfile}
+              onSaveProfile={handleSaveDeviceProfile}
+              onTestStatus={handleTestDeviceStatus}
+              onImportClippingsFromKindle={handleImportClippingsFromDevice}
               theme={theme}
             />
           ) : state.booksError !== null ? (
@@ -789,7 +972,7 @@ export function App() {
           )}
         </View>
 
-        {selectedBook !== null && state.selection.kind !== "highlights" ? (
+        {selectedBook !== null && !isNonBookView ? (
           <>
             <View
               style={{ background: theme.divider }}
@@ -802,6 +985,9 @@ export function App() {
               isPrimaryDefaultButton={inspectorIsPrimaryDefault}
               onSave={handleSaveBook}
               onDelete={handleDeleteBook}
+              onSyncToKindle={handleSyncBookToKindle}
+              onUnsyncFromKindle={handleUnsyncBookFromKindle}
+              onOpenKindleSettings={handleOpenKindleSettings}
               onOpenEnrichment={handleOpenEnrichment}
               onCreateCollection={handleOpenCreateCollection}
               onClose={handleCloseInspector}

@@ -31,6 +31,7 @@ import {
   toggleCollectionInDraft,
   type BookDraft,
 } from "../state/inspector-state";
+import type { FormattedSyncError } from "../state/kindle-highlights-state";
 import { BookCover } from "./BookCover";
 import { getReadingStatusBadge, type FolioTheme } from "./theme";
 
@@ -46,6 +47,13 @@ export interface BookInspectorProps {
   readonly onDelete: (
     bookId: number,
   ) => Promise<{ readonly ok: boolean; readonly message?: string }>;
+  readonly onSyncToKindle: (
+    bookId: number,
+  ) => Promise<{ readonly ok: boolean; readonly error?: FormattedSyncError }>;
+  readonly onUnsyncFromKindle: (
+    bookId: number,
+  ) => Promise<{ readonly ok: boolean; readonly error?: FormattedSyncError }>;
+  readonly onOpenKindleSettings: () => void;
   readonly onOpenEnrichment: (book: Book) => void;
   readonly onCreateCollection: () => void;
   readonly onClose: () => void;
@@ -70,6 +78,9 @@ export function BookInspector({
   isPrimaryDefaultButton,
   onSave,
   onDelete,
+  onSyncToKindle,
+  onUnsyncFromKindle,
+  onOpenKindleSettings,
   onOpenEnrichment,
   onCreateCollection,
   onClose,
@@ -79,6 +90,7 @@ export function BookInspector({
   const tagInputRef = useRef<TextInputRef | null>(null);
   const activeBookIdRef = useRef(book.id);
   const actionSeqRef = useRef(0);
+  const syncSeqRef = useRef(0);
   activeBookIdRef.current = book.id;
 
   const [draft, setDraft] = useState<BookDraft>(() => createBookDraft(book));
@@ -86,6 +98,8 @@ export function BookInspector({
   const [newTagText, setNewTagText] = useState("");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<FormattedSyncError | null>(null);
   const [feedback, setFeedback] = useState<{
     readonly isError: boolean;
     readonly text: string;
@@ -101,8 +115,11 @@ export function BookInspector({
   // Clear tag input and in-flight state when switching to a different Book
   useEffect(() => {
     actionSeqRef.current += 1;
+    syncSeqRef.current += 1;
     setSaving(false);
     setDeleting(false);
+    setSyncing(false);
+    setSyncError(null);
     setNewTagText("");
     tagInputRef.current?.setText("");
   }, [book.id]);
@@ -158,6 +175,37 @@ export function BookInspector({
     setDraft((prev) => addTagToDraft(prev, trimmed));
     setNewTagText("");
     tagInputRef.current?.setText("");
+  };
+
+  const handleToggleKindleSync = async () => {
+    const targetBookId = book.id;
+    const reqSeq = ++syncSeqRef.current;
+    setSyncing(true);
+    setSyncError(null);
+    setFeedback(null);
+
+    const result = book.syncedToKindle
+      ? await onUnsyncFromKindle(targetBookId)
+      : await onSyncToKindle(targetBookId);
+
+    if (
+      syncSeqRef.current !== reqSeq ||
+      activeBookIdRef.current !== targetBookId
+    ) {
+      return;
+    }
+
+    setSyncing(false);
+    if (result.ok) {
+      setFeedback({
+        isError: false,
+        text: book.syncedToKindle
+          ? "Removed Book from Kindle."
+          : "Sent Book to Kindle.",
+      });
+    } else if (result.error !== undefined) {
+      setSyncError(result.error);
+    }
   };
 
   const handleDelete = async () => {
@@ -359,6 +407,113 @@ export function BookInspector({
                 </Text>
               )}
             </View>
+          </View>
+
+          <View style={{ background: theme.divider }} layout={{ height: 1 }} />
+
+          {/* Kindle Sync Controls */}
+          <View layout={{ gap: 8 }}>
+            <Text fontSize={11} fontWeight="semibold" color={theme.textSecondary}>
+              KINDLE SYNC
+            </Text>
+
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              {isDesktopSupported() ? (
+                <Button
+                  title={
+                    syncing
+                      ? book.syncedToKindle
+                        ? "Removing…"
+                        : "Sending…"
+                      : book.syncedToKindle
+                        ? "Remove from Kindle"
+                        : "Send to Kindle"
+                  }
+                  symbolName={
+                    book.syncedToKindle
+                      ? "xmark.circle"
+                      : "paperplane"
+                  }
+                  size="small"
+                  disabled={
+                    syncing ||
+                    saving ||
+                    deleting ||
+                    (!book.syncedToKindle && book.formats.length === 0)
+                  }
+                  onPress={() => {
+                    void handleToggleKindleSync();
+                  }}
+                />
+              ) : null}
+
+              {syncing && isDesktopSupported() ? (
+                <ProgressIndicator
+                  variant="spinner"
+                  indeterminate
+                  size="small"
+                  accessibilityLabel={
+                    book.syncedToKindle
+                      ? "Removing book from Kindle"
+                      : "Sending book to Kindle"
+                  }
+                />
+              ) : null}
+            </View>
+
+            {book.syncedToKindle && book.kindleRemotePath !== null ? (
+              <Text
+                fontSize={11}
+                color={theme.textTertiary}
+                numberOfLines={1}
+              >
+                {book.kindleRemotePath}
+              </Text>
+            ) : null}
+
+            {syncError !== null ? (
+              <View
+                style={{
+                  background: theme.dangerBg,
+                  borderColor: theme.dangerBorder,
+                  cornerRadius: 6,
+                }}
+                layout={{ padding: 10, gap: 4, borderWidth: 1 }}
+              >
+                <Text
+                  fontSize={11}
+                  fontWeight="semibold"
+                  color={theme.dangerText}
+                >
+                  {syncError.title}
+                </Text>
+                <Text fontSize={11} color={theme.dangerText}>
+                  {syncError.message}
+                </Text>
+                {syncError.hint !== null ? (
+                  <Text fontSize={11} color={theme.textSecondary}>
+                    {syncError.hint}
+                  </Text>
+                ) : null}
+                {isDesktopSupported() ? (
+                  <View layout={{ flexDirection: "row", marginTop: 2 }}>
+                    <Button
+                      title="Open Kindle Settings"
+                      variant="inline"
+                      size="small"
+                      onPress={onOpenKindleSettings}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
           </View>
 
           <View style={{ background: theme.divider }} layout={{ height: 1 }} />
