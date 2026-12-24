@@ -1,17 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { MetadataCandidate } from "@folio/schema";
 
-export interface MetadataCandidate {
-  source: "openlibrary" | "googlebooks";
-  title: string;
-  authors: string[];
-  publisher?: string;
-  publishedDate?: string;
-  description?: string;
-  isbn?: string;
-  tags: string[];
-  coverUrl?: string;
-}
+export type { MetadataCandidate };
 
 export async function searchOpenLibrary(query: {
   title?: string;
@@ -47,20 +38,26 @@ export async function searchOpenLibrary(query: {
     }>;
   };
 
-  return (json.docs ?? []).map((doc) => ({
-    source: "openlibrary" as const,
-    title: doc.title ?? "Untitled",
-    authors: doc.author_name?.length ? doc.author_name : ["Unknown"],
-    publisher: doc.publisher?.[0],
-    publishedDate: doc.first_publish_year
+  return (json.docs ?? []).map((doc) => {
+    const publisher = doc.publisher?.[0];
+    const publishedDate = doc.first_publish_year
       ? String(doc.first_publish_year)
-      : undefined,
-    isbn: doc.isbn?.find((i) => i.length === 13) ?? doc.isbn?.[0],
-    tags: (doc.subject ?? []).slice(0, 6),
-    coverUrl: doc.cover_i
+      : undefined;
+    const isbn = doc.isbn?.find((i) => i.length === 13) ?? doc.isbn?.[0];
+    const coverUrl = doc.cover_i
       ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg`
-      : undefined,
-  }));
+      : undefined;
+    return {
+      source: "openlibrary" as const,
+      title: doc.title ?? "Untitled",
+      authors: doc.author_name?.length ? doc.author_name : ["Unknown"],
+      ...(publisher !== undefined ? { publisher } : {}),
+      ...(publishedDate !== undefined ? { publishedDate } : {}),
+      ...(isbn !== undefined ? { isbn } : {}),
+      tags: (doc.subject ?? []).slice(0, 6),
+      ...(coverUrl !== undefined ? { coverUrl } : {}),
+    };
+  });
 }
 
 export async function searchGoogleBooks(query: {
@@ -116,16 +113,21 @@ export async function searchGoogleBooks(query: {
       const coverUrl = rawCover
         ? rawCover.replace(/^http:\/\//, "https://").replace("&edge=curl", "")
         : undefined;
+      const isbn = isbn13 ?? isbn10;
       return {
         source: "googlebooks" as const,
         title: info.title ?? "Untitled",
         authors: info.authors?.length ? info.authors : ["Unknown"],
-        publisher: info.publisher,
-        publishedDate: info.publishedDate,
-        description: info.description,
-        isbn: isbn13 ?? isbn10,
+        ...(info.publisher !== undefined ? { publisher: info.publisher } : {}),
+        ...(info.publishedDate !== undefined
+          ? { publishedDate: info.publishedDate }
+          : {}),
+        ...(info.description !== undefined
+          ? { description: info.description }
+          : {}),
+        ...(isbn !== undefined ? { isbn } : {}),
         tags: (info.categories ?? []).slice(0, 6),
-        coverUrl,
+        ...(coverUrl !== undefined ? { coverUrl } : {}),
       };
     });
 }

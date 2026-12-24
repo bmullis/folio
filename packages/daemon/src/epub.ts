@@ -188,19 +188,22 @@ export async function extractBookMetadata(
       }
     }
 
+    const isbn = extractIsbn(identifiers);
     return {
       title: titles[0] || fallbackFromFilename(filePath).title,
       authors: creators.length ? creators : ["Unknown"],
-      series: series || undefined,
-      seriesIndex: Number.isFinite(seriesIndex) ? seriesIndex : undefined,
-      description: descriptions[0] || undefined,
-      publisher: publishers[0] || undefined,
-      publishedDate: dates[0] || undefined,
-      language: languages[0] || undefined,
-      isbn: extractIsbn(identifiers),
+      ...(series ? { series } : {}),
+      ...(seriesIndex !== undefined && Number.isFinite(seriesIndex)
+        ? { seriesIndex }
+        : {}),
+      ...(descriptions[0] ? { description: descriptions[0] } : {}),
+      ...(publishers[0] ? { publisher: publishers[0] } : {}),
+      ...(dates[0] ? { publishedDate: dates[0] } : {}),
+      ...(languages[0] ? { language: languages[0] } : {}),
+      ...(isbn !== undefined ? { isbn } : {}),
       tags: Array.from(new Set(subjects)).slice(0, 12),
-      coverBytes,
-      coverExt,
+      ...(coverBytes !== undefined ? { coverBytes } : {}),
+      ...(coverExt !== undefined ? { coverExt } : {}),
     };
   } catch {
     return fallbackFromFilename(filePath);
