@@ -1,16 +1,24 @@
 import { Effect, Layer, ManagedRuntime, ParseResult, Schema } from "effect";
 import {
   BookNotFoundError,
+  CollectionBooksInput,
+  CollectionNotFoundError,
   CreateBookInput,
+  CreateCollectionInput,
   DatabaseError,
   ErrorResponse,
   ListBooksQuery,
   UpdateBookInput,
+  UpdateCollectionInput,
   ValidationError,
 } from "@folio/schema";
 import { LibraryService } from "./library-service";
 
-type RouteError = ValidationError | BookNotFoundError | DatabaseError;
+type RouteError =
+  | ValidationError
+  | BookNotFoundError
+  | CollectionNotFoundError
+  | DatabaseError;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -32,11 +40,14 @@ function errorResponse(
   return jsonResponse(payload, status);
 }
 
-function parseBookId(rawId: string): Effect.Effect<number, ValidationError> {
+function parsePositiveIntId(
+  rawId: string,
+  entityName: string,
+): Effect.Effect<number, ValidationError> {
   if (!/^\d+$/.test(rawId)) {
     return Effect.fail(
       new ValidationError({
-        message: `Invalid book id: "${rawId}"`,
+        message: `Invalid ${entityName} id: "${rawId}"`,
         field: "id",
       }),
     );
@@ -45,7 +56,7 @@ function parseBookId(rawId: string): Effect.Effect<number, ValidationError> {
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     return Effect.fail(
       new ValidationError({
-        message: `Invalid book id: "${rawId}"`,
+        message: `Invalid ${entityName} id: "${rawId}"`,
         field: "id",
       }),
     );
@@ -198,7 +209,7 @@ export function handleRequest(
           );
         }
 
-        const bookId = yield* parseBookId(rawId);
+        const bookId = yield* parsePositiveIntId(rawId, "book");
 
         if (method === "GET") {
           const book = yield* library.getBook(bookId);
@@ -211,6 +222,94 @@ export function handleRequest(
           return jsonResponse(updated, 200);
         }
         const deleted = yield* library.deleteBook(bookId);
+        return jsonResponse(deleted, 200);
+      }
+
+      if (pathname === "/api/collections") {
+        if (method === "GET") {
+          const collections = yield* library.listCollections();
+          return jsonResponse(collections, 200);
+        }
+        if (method === "POST") {
+          const rawBody = yield* parseJsonBody(request);
+          const input = yield* decodeInput(CreateCollectionInput, rawBody);
+          const created = yield* library.createCollection(input);
+          return jsonResponse(created, 201);
+        }
+        return errorResponse(
+          405,
+          "MethodNotAllowedError",
+          `Method ${method} not allowed on ${pathname}`,
+        );
+      }
+
+      const collectionBooksMatch =
+        /^\/api\/collections\/([^/]+)\/books$/.exec(pathname);
+      const rawCollectionBooksId = collectionBooksMatch?.[1];
+      if (rawCollectionBooksId !== undefined) {
+        if (method !== "POST" && method !== "DELETE" && method !== "PUT") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+
+        const collectionId = yield* parsePositiveIntId(
+          rawCollectionBooksId,
+          "collection",
+        );
+        const rawBody = yield* parseJsonBody(request);
+        const input = yield* decodeInput(CollectionBooksInput, rawBody);
+
+        if (method === "POST") {
+          const updated = yield* library.addBooksToCollection(
+            collectionId,
+            input.bookIds,
+          );
+          return jsonResponse(updated, 200);
+        }
+        if (method === "DELETE") {
+          const updated = yield* library.removeBooksFromCollection(
+            collectionId,
+            input.bookIds,
+          );
+          return jsonResponse(updated, 200);
+        }
+        const updated = yield* library.setCollectionBooks(
+          collectionId,
+          input.bookIds,
+        );
+        return jsonResponse(updated, 200);
+      }
+
+      const collectionMatch = /^\/api\/collections\/([^/]+)$/.exec(pathname);
+      const rawCollectionId = collectionMatch?.[1];
+      if (rawCollectionId !== undefined) {
+        if (method !== "GET" && method !== "PATCH" && method !== "DELETE") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+
+        const collectionId = yield* parsePositiveIntId(
+          rawCollectionId,
+          "collection",
+        );
+
+        if (method === "GET") {
+          const collection = yield* library.getCollection(collectionId);
+          return jsonResponse(collection, 200);
+        }
+        if (method === "PATCH") {
+          const rawBody = yield* parseJsonBody(request);
+          const input = yield* decodeInput(UpdateCollectionInput, rawBody);
+          const updated = yield* library.updateCollection(collectionId, input);
+          return jsonResponse(updated, 200);
+        }
+        const deleted = yield* library.deleteCollection(collectionId);
         return jsonResponse(deleted, 200);
       }
 
@@ -235,6 +334,12 @@ export function handleRequest(
       BookNotFoundError: (err) =>
         Effect.succeed(
           errorResponse(404, err._tag, err.message, { bookId: err.bookId }),
+        ),
+      CollectionNotFoundError: (err) =>
+        Effect.succeed(
+          errorResponse(404, err._tag, err.message, {
+            collectionId: err.collectionId,
+          }),
         ),
       DatabaseError: (err) =>
         Effect.succeed(

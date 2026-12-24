@@ -2,12 +2,17 @@ import { Context, Effect, Layer } from "effect";
 import type {
   Book,
   BookNotFoundError,
+  Collection,
+  CollectionNotFoundError,
   CreateBookInput,
+  CreateCollectionInputEncoded,
   DatabaseError,
   HealthResponse,
   LibraryFacets,
   ListBooksQuery,
   UpdateBookInput,
+  UpdateCollectionInput,
+  ValidationError,
 } from "@folio/schema";
 import { LibraryRepo } from "./db";
 
@@ -34,6 +39,44 @@ export interface LibraryServiceShape {
   readonly deleteBook: (
     id: number,
   ) => Effect.Effect<Book, BookNotFoundError | DatabaseError>;
+  readonly listCollections: () => Effect.Effect<
+    ReadonlyArray<Collection>,
+    DatabaseError
+  >;
+  readonly getCollection: (
+    id: number,
+  ) => Effect.Effect<Collection, CollectionNotFoundError | DatabaseError>;
+  readonly createCollection: (
+    input: CreateCollectionInputEncoded,
+  ) => Effect.Effect<Collection, ValidationError | DatabaseError>;
+  readonly updateCollection: (
+    id: number,
+    input: UpdateCollectionInput,
+  ) => Effect.Effect<
+    Collection,
+    CollectionNotFoundError | ValidationError | DatabaseError
+  >;
+  readonly deleteCollection: (
+    id: number,
+  ) => Effect.Effect<Collection, CollectionNotFoundError | DatabaseError>;
+  readonly addBooksToCollection: (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ) => Effect.Effect<
+    Collection,
+    CollectionNotFoundError | BookNotFoundError | DatabaseError
+  >;
+  readonly removeBooksFromCollection: (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ) => Effect.Effect<Collection, CollectionNotFoundError | DatabaseError>;
+  readonly setCollectionBooks: (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ) => Effect.Effect<
+    Collection,
+    CollectionNotFoundError | BookNotFoundError | DatabaseError
+  >;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
   readonly getHealth: () => Effect.Effect<HealthResponse, DatabaseError>;
 }
@@ -56,6 +99,17 @@ export function makeLibraryServiceLayer(
         createBook: (input) => repo.createBook(input),
         updateBook: (id, input) => repo.updateBook(id, input),
         deleteBook: (id) => repo.deleteBook(id),
+        listCollections: () => repo.listCollections(),
+        getCollection: (id) => repo.getCollection(id),
+        createCollection: (input) => repo.createCollection(input),
+        updateCollection: (id, input) => repo.updateCollection(id, input),
+        deleteCollection: (id) => repo.deleteCollection(id),
+        addBooksToCollection: (collectionId, bookIds) =>
+          repo.addBooksToCollection(collectionId, bookIds),
+        removeBooksFromCollection: (collectionId, bookIds) =>
+          repo.removeBooksFromCollection(collectionId, bookIds),
+        setCollectionBooks: (collectionId, bookIds) =>
+          repo.setCollectionBooks(collectionId, bookIds),
         getFacets: () => repo.getFacets(),
         getHealth: () =>
           repo.countBooks().pipe(

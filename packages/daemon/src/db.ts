@@ -6,9 +6,12 @@ import {
   Book,
   BookFormat,
   BookNotFoundError,
+  Collection,
   CollectionFacet,
+  CollectionNotFoundError,
   CountFacet,
   CreateBookInput,
+  type CreateCollectionInputEncoded,
   DatabaseError,
   LibraryFacets,
   ListBooksQuery,
@@ -16,6 +19,8 @@ import {
   Rating,
   ReadingStatus,
   UpdateBookInput,
+  UpdateCollectionInput,
+  ValidationError,
 } from "@folio/schema";
 
 const BookRowSchema = Schema.Struct({
@@ -96,6 +101,23 @@ const CollectionFacetRowSchema = Schema.Struct({
   name: Schema.NonEmptyString,
   symbol_name: Schema.NonEmptyString,
   book_count: NonNegativeInt,
+});
+
+const CollectionRowSchema = Schema.Struct({
+  id: Schema.Int,
+  name: Schema.NonEmptyString,
+  symbol_name: Schema.NonEmptyString,
+  created_at: Schema.String,
+  updated_at: Schema.String,
+});
+
+const CollectionBookRowSchema = Schema.Struct({
+  collection_id: Schema.Int,
+  book_id: Schema.Int,
+});
+
+const MaxSortOrderRowSchema = Schema.Struct({
+  max_order: Schema.Int,
 });
 
 const AuthorsOnlyRowSchema = Schema.Struct({
@@ -217,6 +239,11 @@ export function buildFtsQuery(rawSearch: string): string | null {
   return tokens.map((token) => `"${token}"*`).join(" ");
 }
 
+function isUniqueConstraintError(cause: unknown): boolean {
+  const msg = cause instanceof Error ? cause.message : String(cause);
+  return msg.includes("UNIQUE constraint failed");
+}
+
 function tryDb<A>(
   operation: string,
   fn: () => A,
@@ -273,6 +300,44 @@ export interface LibraryRepoShape {
   readonly deleteBook: (
     id: number,
   ) => Effect.Effect<Book, BookNotFoundError | DatabaseError>;
+  readonly listCollections: () => Effect.Effect<
+    ReadonlyArray<Collection>,
+    DatabaseError
+  >;
+  readonly getCollection: (
+    id: number,
+  ) => Effect.Effect<Collection, CollectionNotFoundError | DatabaseError>;
+  readonly createCollection: (
+    input: CreateCollectionInputEncoded,
+  ) => Effect.Effect<Collection, ValidationError | DatabaseError>;
+  readonly updateCollection: (
+    id: number,
+    input: UpdateCollectionInput,
+  ) => Effect.Effect<
+    Collection,
+    CollectionNotFoundError | ValidationError | DatabaseError
+  >;
+  readonly deleteCollection: (
+    id: number,
+  ) => Effect.Effect<Collection, CollectionNotFoundError | DatabaseError>;
+  readonly addBooksToCollection: (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ) => Effect.Effect<
+    Collection,
+    CollectionNotFoundError | BookNotFoundError | DatabaseError
+  >;
+  readonly removeBooksFromCollection: (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ) => Effect.Effect<Collection, CollectionNotFoundError | DatabaseError>;
+  readonly setCollectionBooks: (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ) => Effect.Effect<
+    Collection,
+    CollectionNotFoundError | BookNotFoundError | DatabaseError
+  >;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
 }
 
@@ -376,6 +441,13 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       });
     });
 
+  const pruneUnusedTags = (): Effect.Effect<void, DatabaseError> =>
+    tryDb("pruneUnusedTags", () => {
+      db.run(
+        "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM book_tags)",
+      );
+    });
+
   const setBookTags = (
     bookId: number,
     tagNames: ReadonlyArray<string>,
@@ -410,6 +482,8 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
           );
         });
       }
+
+      yield* pruneUnusedTags();
     });
 
   const setBookCollections = (
@@ -890,7 +964,415 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
           db.run("DELETE FROM books_fts WHERE book_id = ?", [id]);
           db.run("DELETE FROM books WHERE id = ?", [id]);
         });
+        yield* pruneUnusedTags();
         return existing;
+      }),
+    );
+
+  const hydrateCollections = (
+    rawRows: ReadonlyArray<unknown>,
+  ): Effect.Effect<ReadonlyArray<Collection>, DatabaseError> =>
+    Effect.gen(function* () {
+      if (rawRows.length === 0) {
+        return [];
+      }
+
+      const collectionRows = yield* decodeUnknown(
+        Schema.Array(CollectionRowSchema),
+        rawRows,
+        "hydrateCollections.decodeCollections",
+      );
+
+      const ids = collectionRows.map((row) => row.id);
+      const placeholders = ids.map(() => "?").join(",");
+
+      const rawMemberRows = yield* tryDb(
+        "hydrateCollections.selectMembers",
+        () =>
+          db
+            .query(
+              `SELECT collection_id, book_id
+               FROM collection_books
+               WHERE collection_id IN (${placeholders})
+               ORDER BY sort_order ASC, added_at ASC, book_id ASC`,
+            )
+            .all(...ids),
+      );
+      const memberRows = yield* decodeUnknown(
+        Schema.Array(CollectionBookRowSchema),
+        rawMemberRows,
+        "hydrateCollections.decodeMembers",
+      );
+
+      const bookIdsByCollection = new Map<number, number[]>();
+      for (const row of memberRows) {
+        const list = bookIdsByCollection.get(row.collection_id);
+        if (list) {
+          list.push(row.book_id);
+        } else {
+          bookIdsByCollection.set(row.collection_id, [row.book_id]);
+        }
+      }
+
+      const collections: Collection[] = [];
+      for (const row of collectionRows) {
+        const bookIds = bookIdsByCollection.get(row.id) ?? [];
+        const decoded = yield* decodeUnknown(
+          Collection,
+          {
+            id: row.id,
+            name: row.name,
+            symbolName: row.symbol_name,
+            bookCount: bookIds.length,
+            bookIds,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+          },
+          "hydrateCollections.decodeEntity",
+        );
+        collections.push(decoded);
+      }
+
+      return collections;
+    });
+
+  const assertBooksExist = (
+    bookIds: ReadonlyArray<number>,
+  ): Effect.Effect<void, BookNotFoundError | DatabaseError> =>
+    Effect.gen(function* () {
+      const uniqueIds = Array.from(new Set(bookIds));
+      if (uniqueIds.length === 0) {
+        return;
+      }
+
+      const placeholders = uniqueIds.map(() => "?").join(",");
+      const rawRows = yield* tryDb("assertBooksExist.select", () =>
+        db
+          .query(`SELECT id FROM books WHERE id IN (${placeholders})`)
+          .all(...uniqueIds),
+      );
+      const existingRows = yield* decodeUnknown(
+        Schema.Array(IdRowSchema),
+        rawRows,
+        "assertBooksExist.decode",
+      );
+      const existingSet = new Set(existingRows.map((row) => row.id));
+      for (const bookId of uniqueIds) {
+        if (!existingSet.has(bookId)) {
+          return yield* Effect.fail(
+            new BookNotFoundError({
+              bookId,
+              message: `Book ${bookId} not found`,
+            }),
+          );
+        }
+      }
+    });
+
+  const listCollections = (): Effect.Effect<
+    ReadonlyArray<Collection>,
+    DatabaseError
+  > =>
+    Effect.gen(function* () {
+      const rawRows = yield* tryDb("listCollections", () =>
+        db
+          .query(
+            "SELECT id, name, symbol_name, created_at, updated_at FROM collections ORDER BY name COLLATE NOCASE ASC, id ASC",
+          )
+          .all(),
+      );
+      return yield* hydrateCollections(rawRows);
+    });
+
+  const getCollection = (
+    id: number,
+  ): Effect.Effect<Collection, CollectionNotFoundError | DatabaseError> =>
+    Effect.gen(function* () {
+      const rawRow = yield* tryDb("getCollection", () =>
+        db
+          .query(
+            "SELECT id, name, symbol_name, created_at, updated_at FROM collections WHERE id = ?",
+          )
+          .get(id),
+      );
+      if (rawRow === null || rawRow === undefined) {
+        return yield* Effect.fail(
+          new CollectionNotFoundError({
+            collectionId: id,
+            message: `Collection ${id} not found`,
+          }),
+        );
+      }
+
+      const hydrated = yield* hydrateCollections([rawRow]);
+      const first = hydrated[0];
+      if (!first) {
+        return yield* Effect.fail(
+          new CollectionNotFoundError({
+            collectionId: id,
+            message: `Collection ${id} not found`,
+          }),
+        );
+      }
+      return first;
+    });
+
+  const createCollection = (
+    input: CreateCollectionInputEncoded,
+  ): Effect.Effect<Collection, ValidationError | DatabaseError> =>
+    withTransaction(
+      "createCollection",
+      Effect.gen(function* () {
+        const cleanName = input.name.trim();
+        if (cleanName.length === 0) {
+          return yield* Effect.fail(
+            new ValidationError({
+              message: "Collection name cannot be empty",
+              field: "name",
+            }),
+          );
+        }
+
+        const cleanSymbol =
+          input.symbolName !== undefined ? input.symbolName.trim() : "folder";
+        if (cleanSymbol.length === 0) {
+          return yield* Effect.fail(
+            new ValidationError({
+              message: "Collection symbolName cannot be empty",
+              field: "symbolName",
+            }),
+          );
+        }
+
+        const now = new Date().toISOString();
+        const res = yield* Effect.try({
+          try: () =>
+            db.run(
+              "INSERT INTO collections (name, symbol_name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+              [cleanName, cleanSymbol, now, now],
+            ),
+          catch: (cause): ValidationError | DatabaseError =>
+            isUniqueConstraintError(cause)
+              ? new ValidationError({
+                  message: `Collection "${cleanName}" already exists`,
+                  field: "name",
+                })
+              : new DatabaseError({
+                  message:
+                    cause instanceof Error ? cause.message : String(cause),
+                  operation: "createCollection.insert",
+                }),
+        });
+
+        const collectionId = Number(res.lastInsertRowid);
+        return yield* getCollection(collectionId).pipe(
+          Effect.catchTag("CollectionNotFoundError", (err) =>
+            Effect.fail(
+              new DatabaseError({
+                message: `Created collection ${err.collectionId} could not be loaded`,
+                operation: "createCollection.reload",
+              }),
+            ),
+          ),
+        );
+      }),
+    );
+
+  const updateCollection = (
+    id: number,
+    input: UpdateCollectionInput,
+  ): Effect.Effect<
+    Collection,
+    CollectionNotFoundError | ValidationError | DatabaseError
+  > =>
+    withTransaction(
+      "updateCollection",
+      Effect.gen(function* () {
+        yield* getCollection(id);
+
+        const sets: string[] = [];
+        const params: Array<string | number> = [];
+        let updatedName: string | undefined;
+
+        if (input.name !== undefined) {
+          const cleanName = input.name.trim();
+          if (cleanName.length === 0) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: "Collection name cannot be empty",
+                field: "name",
+              }),
+            );
+          }
+          updatedName = cleanName;
+          sets.push("name = ?");
+          params.push(cleanName);
+        }
+
+        if (input.symbolName !== undefined) {
+          const cleanSymbol = input.symbolName.trim();
+          if (cleanSymbol.length === 0) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: "Collection symbolName cannot be empty",
+                field: "symbolName",
+              }),
+            );
+          }
+          sets.push("symbol_name = ?");
+          params.push(cleanSymbol);
+        }
+
+        sets.push("updated_at = ?");
+        params.push(new Date().toISOString());
+
+        yield* Effect.try({
+          try: () => {
+            db.run(`UPDATE collections SET ${sets.join(", ")} WHERE id = ?`, [
+              ...params,
+              id,
+            ]);
+          },
+          catch: (cause): ValidationError | DatabaseError =>
+            isUniqueConstraintError(cause)
+              ? new ValidationError({
+                  message: `Collection "${updatedName ?? ""}" already exists`,
+                  field: "name",
+                })
+              : new DatabaseError({
+                  message:
+                    cause instanceof Error ? cause.message : String(cause),
+                  operation: "updateCollection.update",
+                }),
+        });
+
+        return yield* getCollection(id);
+      }),
+    );
+
+  const deleteCollection = (
+    id: number,
+  ): Effect.Effect<Collection, CollectionNotFoundError | DatabaseError> =>
+    withTransaction(
+      "deleteCollection",
+      Effect.gen(function* () {
+        const existing = yield* getCollection(id);
+        yield* tryDb("deleteCollection.delete", () => {
+          db.run("DELETE FROM collections WHERE id = ?", [id]);
+        });
+        return existing;
+      }),
+    );
+
+  const addBooksToCollection = (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ): Effect.Effect<
+    Collection,
+    CollectionNotFoundError | BookNotFoundError | DatabaseError
+  > =>
+    withTransaction(
+      "addBooksToCollection",
+      Effect.gen(function* () {
+        yield* getCollection(collectionId);
+        const uniqueBookIds = Array.from(new Set(bookIds));
+        yield* assertBooksExist(uniqueBookIds);
+
+        const rawMax = yield* tryDb("addBooksToCollection.maxOrder", () =>
+          db
+            .query(
+              "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM collection_books WHERE collection_id = ?",
+            )
+            .get(collectionId),
+        );
+        const maxRow = yield* decodeUnknown(
+          MaxSortOrderRowSchema,
+          rawMax,
+          "addBooksToCollection.decodeMaxOrder",
+        );
+
+        let nextOrder = maxRow.max_order + 1;
+        yield* tryDb("addBooksToCollection.insert", () => {
+          for (const bookId of uniqueBookIds) {
+            const res = db.run(
+              "INSERT OR IGNORE INTO collection_books (collection_id, book_id, sort_order) VALUES (?, ?, ?)",
+              [collectionId, bookId, nextOrder],
+            );
+            if (res.changes > 0) {
+              nextOrder += 1;
+            }
+          }
+          db.run("UPDATE collections SET updated_at = ? WHERE id = ?", [
+            new Date().toISOString(),
+            collectionId,
+          ]);
+        });
+
+        return yield* getCollection(collectionId);
+      }),
+    );
+
+  const removeBooksFromCollection = (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ): Effect.Effect<Collection, CollectionNotFoundError | DatabaseError> =>
+    withTransaction(
+      "removeBooksFromCollection",
+      Effect.gen(function* () {
+        yield* getCollection(collectionId);
+        const uniqueBookIds = Array.from(new Set(bookIds));
+
+        yield* tryDb("removeBooksFromCollection.delete", () => {
+          for (const bookId of uniqueBookIds) {
+            db.run(
+              "DELETE FROM collection_books WHERE collection_id = ? AND book_id = ?",
+              [collectionId, bookId],
+            );
+          }
+          db.run("UPDATE collections SET updated_at = ? WHERE id = ?", [
+            new Date().toISOString(),
+            collectionId,
+          ]);
+        });
+
+        return yield* getCollection(collectionId);
+      }),
+    );
+
+  const setCollectionBooks = (
+    collectionId: number,
+    bookIds: ReadonlyArray<number>,
+  ): Effect.Effect<
+    Collection,
+    CollectionNotFoundError | BookNotFoundError | DatabaseError
+  > =>
+    withTransaction(
+      "setCollectionBooks",
+      Effect.gen(function* () {
+        yield* getCollection(collectionId);
+        const uniqueBookIds = Array.from(new Set(bookIds));
+        yield* assertBooksExist(uniqueBookIds);
+
+        yield* tryDb("setCollectionBooks.replace", () => {
+          db.run("DELETE FROM collection_books WHERE collection_id = ?", [
+            collectionId,
+          ]);
+          for (let i = 0; i < uniqueBookIds.length; i += 1) {
+            const bookId = uniqueBookIds[i];
+            if (bookId !== undefined) {
+              db.run(
+                "INSERT INTO collection_books (collection_id, book_id, sort_order) VALUES (?, ?, ?)",
+                [collectionId, bookId, i],
+              );
+            }
+          }
+          db.run("UPDATE collections SET updated_at = ? WHERE id = ?", [
+            new Date().toISOString(),
+            collectionId,
+          ]);
+        });
+
+        return yield* getCollection(collectionId);
       }),
     );
 
@@ -1054,6 +1536,14 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     createBook,
     updateBook,
     deleteBook,
+    listCollections,
+    getCollection,
+    createCollection,
+    updateCollection,
+    deleteCollection,
+    addBooksToCollection,
+    removeBooksFromCollection,
+    setCollectionBooks,
     getFacets,
   };
 }
