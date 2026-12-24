@@ -19,6 +19,7 @@ export interface ImportBookBarProps {
     readonly ok: boolean;
     readonly message: string;
   }>;
+  readonly onOpenCalibreImport?: () => void;
   readonly onClose: () => void;
   readonly theme: FolioTheme;
 }
@@ -27,6 +28,7 @@ const EBOOK_EXTENSIONS = ["epub", "azw3", "mobi", "pdf", "cbz", "txt"];
 
 export function ImportBookBar({
   onImportPath,
+  onOpenCalibreImport,
   onClose,
   theme,
 }: ImportBookBarProps) {
@@ -142,6 +144,15 @@ export function ImportBookBar({
                 void handleChooseFile();
               }}
             />
+            {onOpenCalibreImport !== undefined ? (
+              <Button
+                title="Import Calibre Library…"
+                symbolName="books.vertical"
+                size="small"
+                disabled={importing}
+                onPress={onOpenCalibreImport}
+              />
+            ) : null}
             <Button
               title="Import"
               variant="default"
