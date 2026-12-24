@@ -2,8 +2,20 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   CallToolRequestSchema,
+  ErrorCode,
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ListToolsRequestSchema,
+  McpError,
+  ReadResourceRequestSchema,
   type CallToolResult,
+  type GetPromptResult,
+  type Prompt,
+  type ReadResourceResult,
+  type Resource,
+  type ResourceTemplate,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
@@ -1095,6 +1107,478 @@ function handleToolError(
   );
 }
 
+const STATIC_RESOURCES: ReadonlyArray<Resource> = [
+  {
+    uri: "folio://library/facets",
+    name: "Library Facets",
+    description:
+      "Aggregated counts for the Library: totals by Reading Status, synced count, Highlight count, Collections, authors, series, and Tags.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "folio://library/audit",
+    name: "Library Audit Report",
+    description:
+      "One-shot diagnostic report of Books missing Covers, descriptions, ISBNs, or Tags, unsynced Books with Reading Status 'reading', and unlinked Highlights.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "folio://device/status",
+    name: "Kindle Device Status",
+    description:
+      "Current Kindle reachability, active Transport (usb or ssh), Calibre availability, and synced Book count.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "folio://device/profile",
+    name: "Kindle Device Profile",
+    description:
+      "Configured Kindle Device Profile settings including Transport preference, reader mode, USB mount path, and SSH settings.",
+    mimeType: "application/json",
+  },
+];
+
+const RESOURCE_TEMPLATES: ReadonlyArray<ResourceTemplate> = [
+  {
+    uriTemplate: "folio://books/{bookId}",
+    name: "Book Details",
+    description:
+      "Full bibliographic record for a single Book including Tags, Collections, Book Formats, Reading Progress, and Kindle Device Sync status.",
+    mimeType: "application/json",
+  },
+  {
+    uriTemplate: "folio://books/{bookId}/highlights",
+    name: "Book Highlights",
+    description:
+      "Imported Kindle Highlights linked to a specific Book, with total count.",
+    mimeType: "application/json",
+  },
+  {
+    uriTemplate: "folio://books/{bookId}/toc",
+    name: "Book Table of Contents",
+    description:
+      "EPUB Table of Contents (TOC) and reading spine for a specific Book.",
+    mimeType: "application/json",
+  },
+];
+
+const PROMPTS: ReadonlyArray<Prompt> = [
+  {
+    name: "triage_library",
+    description:
+      "Audit the Library for missing Covers, descriptions, ISBNs, Tags, and unlinked Highlights, enrich metadata, organize Tags and Collections, and summarize changes.",
+    arguments: [],
+  },
+  {
+    name: "kindle_sync_session",
+    description:
+      "Check Kindle connection status and Device Profile, import latest Clippings, review unsynced Books currently being read, and sync or unsync Books as appropriate.",
+    arguments: [],
+  },
+  {
+    name: "summarize_highlights",
+    description:
+      "Load imported Kindle Highlights (optionally filtered by Book ID or Tag) and synthesize key themes, notable quotes, and citations.",
+    arguments: [
+      {
+        name: "bookId",
+        description:
+          "Optional positive integer Book ID to scope Highlights to a single Book.",
+        required: false,
+      },
+      {
+        name: "tag",
+        description:
+          "Optional Tag name to scope Highlights to Books carrying that Tag.",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "reading_recap",
+    description:
+      "Generate a strictly spoiler-free recap of a Book up to the reader's current Reading Progress using its TOC, Highlights, and bounded chapter text.",
+    arguments: [
+      {
+        name: "bookId",
+        description: "Positive integer Book ID to recap.",
+        required: true,
+      },
+    ],
+  },
+];
+
+function parsePositiveIntString(raw: string, label: string): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Invalid ${label}: "${raw}" must be a positive integer`,
+    );
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Invalid ${label}: "${raw}" must be a positive integer`,
+    );
+  }
+  return parsed;
+}
+
+function encodeResourceJson<A, I>(
+  uri: string,
+  schema: Schema.Schema<A, I>,
+  value: A,
+): Effect.Effect<ReadResourceResult, ValidationError> {
+  return Schema.encode(schema)(value).pipe(
+    Effect.mapError(
+      (err) =>
+        new ValidationError({
+          message: `Failed to encode MCP resource "${uri}": ${ParseResult.TreeFormatter.formatErrorSync(err)}`,
+        }),
+    ),
+    Effect.map(
+      (encoded): ReadResourceResult => ({
+        contents: [
+          {
+            uri,
+            mimeType: "application/json",
+            text: JSON.stringify(encoded, null, 2),
+          },
+        ],
+      }),
+    ),
+  );
+}
+
+type ParsedResourceUri =
+  | { readonly kind: "facets" }
+  | { readonly kind: "audit" }
+  | { readonly kind: "device_status" }
+  | { readonly kind: "device_profile" }
+  | { readonly kind: "book"; readonly bookId: number }
+  | { readonly kind: "book_highlights"; readonly bookId: number }
+  | { readonly kind: "book_toc"; readonly bookId: number };
+
+function parseResourceUri(uri: string): ParsedResourceUri {
+  switch (uri) {
+    case "folio://library/facets":
+      return { kind: "facets" };
+    case "folio://library/audit":
+      return { kind: "audit" };
+    case "folio://device/status":
+      return { kind: "device_status" };
+    case "folio://device/profile":
+      return { kind: "device_profile" };
+    default:
+      break;
+  }
+
+  const bookMatch = /^folio:\/\/books\/([^/]+)(?:\/(highlights|toc))?$/.exec(
+    uri,
+  );
+  if (bookMatch !== null) {
+    const rawBookId = bookMatch[1];
+    if (rawBookId === undefined) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Invalid resource URI: "${uri}"`,
+      );
+    }
+    const bookId = parsePositiveIntString(rawBookId, "bookId");
+    const subresource = bookMatch[2];
+    if (subresource === "highlights") {
+      return { kind: "book_highlights", bookId };
+    }
+    if (subresource === "toc") {
+      return { kind: "book_toc", bookId };
+    }
+    return { kind: "book", bookId };
+  }
+
+  throw new McpError(
+    ErrorCode.InvalidParams,
+    `Unknown resource URI: "${uri}"`,
+  );
+}
+
+type ResourceReadOutcome =
+  | { readonly ok: true; readonly result: ReadResourceResult }
+  | { readonly ok: false; readonly error: McpError };
+
+function readResourceEffect(
+  uri: string,
+  parsed: ParsedResourceUri,
+): Effect.Effect<ResourceReadOutcome, never, LibraryService> {
+  const execute: Effect.Effect<
+    ReadResourceResult,
+    ToolExecutionError,
+    LibraryService
+  > = Effect.gen(function* () {
+    const library = yield* LibraryService;
+    switch (parsed.kind) {
+      case "facets": {
+        const facets = yield* library.getFacets();
+        return yield* encodeResourceJson(uri, LibraryFacets, facets);
+      }
+      case "audit": {
+        const report = yield* library.auditLibrary();
+        return yield* encodeResourceJson(uri, LibraryAuditReport, report);
+      }
+      case "device_status": {
+        const status = yield* library.getDeviceStatus();
+        return yield* encodeResourceJson(uri, SyncStatus, status);
+      }
+      case "device_profile": {
+        const profile = yield* library.getDeviceProfile();
+        return yield* encodeResourceJson(uri, DeviceProfile, profile);
+      }
+      case "book": {
+        const book = yield* library.getBook(parsed.bookId);
+        return yield* encodeResourceJson(uri, Book, book);
+      }
+      case "book_highlights": {
+        yield* library.getBook(parsed.bookId);
+        const highlights = yield* library.listHighlights({
+          bookId: parsed.bookId,
+          limit: 2000,
+        });
+        return yield* encodeResourceJson(uri, McpListHighlightsOutput, {
+          highlights,
+          count: highlights.length,
+        });
+      }
+      case "book_toc": {
+        const manifest = yield* library.getEpubManifest(parsed.bookId);
+        if (manifest === null) {
+          return yield* Effect.fail(
+            new ValidationError({
+              message: `Book ${parsed.bookId} does not have an EPUB format`,
+              field: "bookId",
+            }),
+          );
+        }
+        const output: McpGetBookTocOutput = {
+          bookId: manifest.bookId,
+          title: manifest.title,
+          opfDir: manifest.opfDir,
+          spine: manifest.spine,
+          toc: manifest.toc,
+          totalChapters: manifest.spine.length,
+        };
+        return yield* encodeResourceJson(uri, McpGetBookTocOutput, output);
+      }
+      default: {
+        const exhaustiveCheck: never = parsed;
+        return exhaustiveCheck;
+      }
+    }
+  });
+
+  return execute.pipe(
+    Effect.map(
+      (result): ResourceReadOutcome => ({
+        ok: true,
+        result,
+      }),
+    ),
+    Effect.catchTags({
+      ValidationError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InvalidParams, err.message),
+        }),
+      BookNotFoundError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InvalidParams, err.message),
+        }),
+      CollectionNotFoundError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InvalidParams, err.message),
+        }),
+      HighlightNotFoundError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InvalidParams, err.message),
+        }),
+      MetadataFetchError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InternalError, err.message),
+        }),
+      CalibreMissingError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InternalError, err.message),
+        }),
+      ConversionError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InternalError, err.message),
+        }),
+      KindleTransportError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InternalError, err.message),
+        }),
+      StorageError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InternalError, err.message),
+        }),
+      DatabaseError: (err) =>
+        Effect.succeed<ResourceReadOutcome>({
+          ok: false,
+          error: new McpError(ErrorCode.InternalError, err.message),
+        }),
+    }),
+    Effect.catchAllDefect((defect) =>
+      Effect.succeed<ResourceReadOutcome>({
+        ok: false,
+        error: new McpError(
+          ErrorCode.InternalError,
+          defect instanceof Error ? defect.message : String(defect),
+        ),
+      }),
+    ),
+  );
+}
+
+function buildPromptResult(
+  name: string,
+  rawArgs: Record<string, string> | undefined,
+): GetPromptResult {
+  const args = rawArgs ?? {};
+
+  switch (name) {
+    case "triage_library":
+      return {
+        description:
+          "Audit the Library, enrich missing metadata and Covers, organize Tags and Collections, and summarize changes.",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                "Please triage and clean up my Folio book Library:",
+                "1. Run `folio_audit_library` (or read `folio://library/audit`) and `folio_get_facets` (or read `folio://library/facets`) to identify Books missing Covers, descriptions, ISBNs, or Tags, as well as unlinked Highlights.",
+                "2. For Books missing metadata or Covers, search online providers with `folio_search_metadata` and apply the best Metadata Candidate (including Cover download) using `folio_apply_metadata`.",
+                "3. Review existing Collections with `folio_list_collections`, then organize Tags, Reading Status, and Collections cleanly using `folio_batch_update_books` and `folio_manage_collection`.",
+                "4. Finish with a concise summary of every change applied and any remaining items that need my input.",
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+
+    case "kindle_sync_session":
+      return {
+        description:
+          "Inspect Kindle status and Device Profile, import latest Clippings, and sync or unsync Books as appropriate.",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                "Please run a Kindle sync session for my Folio Library:",
+                "1. Check Kindle reachability and active Transport via `folio_device_status` (or read `folio://device/status`) and review the configured Device Profile via `folio_get_device_profile` (or read `folio://device/profile`).",
+                "2. If the Kindle is reachable, pull the latest `My Clippings.txt` into the Library using `folio_import_clippings` (`source: \"device\"`).",
+                "3. Run `folio_audit_library` (or read `folio://library/audit`) to identify unsynced Books with Reading Status `reading`, and call `folio_list_books({ synced: true })` to check if any `finished` Books are still on the Kindle.",
+                "4. Sync unsynced `reading` Books (and unsync any finished Books I confirm) using `folio_sync_book`, then summarize what was imported and synced.",
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+
+    case "summarize_highlights": {
+      const rawBookId = args["bookId"];
+      const rawTag = args["tag"];
+      const bookId =
+        rawBookId !== undefined
+          ? parsePositiveIntString(rawBookId, "bookId")
+          : undefined;
+      const tag = rawTag !== undefined ? rawTag.trim() : undefined;
+      if (rawTag !== undefined && tag === "") {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          'Invalid tag: "tag" must be a non-empty string when provided',
+        );
+      }
+
+      const scopeInstructions =
+        bookId !== undefined && tag !== undefined
+          ? `1. Load Book ${bookId} via \`folio_get_book({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}\`) and its Highlights via \`folio_list_highlights({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/highlights\`), keeping the focus on Tag "${tag}".`
+          : bookId !== undefined
+            ? `1. Load Book ${bookId} via \`folio_get_book({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}\`) and its Highlights via \`folio_list_highlights({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/highlights\`).`
+            : tag !== undefined
+              ? `1. Find Books tagged "${tag}" via \`folio_list_books({ tag: "${tag}" })\`, then load Highlights for each matching Book via \`folio_list_highlights({ bookId })\`.`
+              : "1. Load Highlights across the Library via `folio_list_highlights` (using `limit` and `search` as needed).";
+
+      return {
+        description:
+          "Synthesize themes, key quotes, and citations from imported Kindle Highlights.",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                "Please synthesize my Kindle Highlights from Folio:",
+                scopeInstructions,
+                "2. Group the Highlights into clear themes and recurring ideas.",
+                "3. Include the strongest verbatim quotes and any attached reader notes.",
+                "4. Cite every quote with its Book title, author, and location/page.",
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    }
+
+    case "reading_recap": {
+      const rawBookId = args["bookId"];
+      if (rawBookId === undefined) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          'Missing required argument "bookId" for prompt "reading_recap"',
+        );
+      }
+      const bookId = parsePositiveIntString(rawBookId, "bookId");
+
+      return {
+        description: `Generate a strictly spoiler-free reading recap for Book ${bookId} up to the reader's current Reading Progress.`,
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                `Please give me a strictly spoiler-free reading recap of Book ${bookId}:`,
+                `1. Inspect Book ${bookId} (especially \`readingProgress\`) via \`folio_get_book({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}\`).`,
+                `2. Fetch its Table of Contents and reading spine via \`folio_get_book_toc({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/toc\`).`,
+                `3. Load my Highlights for this Book via \`folio_list_highlights({ bookId: ${bookId} })\` (or read \`folio://books/${bookId}/highlights\`).`,
+                `4. Using \`readingProgress\` (locator href/page and percentage), read only the chapters up to my current position via \`folio_read_book_chapter\` (paginating with \`offset\`/\`nextOffset\` if needed). Do NOT read or mention anything beyond my current Reading Progress.`,
+                "5. Deliver a concise, spoiler-free recap covering key characters/concepts, events or arguments so far, and callbacks to my Highlights.",
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    }
+
+    default:
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Unknown prompt: "${name}"`,
+      );
+  }
+}
+
 export function createFolioMcpServer<E>(
   layer: Layer.Layer<LibraryService, E>,
   options: FolioMcpServerOptions = {},
@@ -1113,9 +1597,11 @@ export function createFolioMcpServer<E>(
     {
       capabilities: {
         tools: {},
+        resources: {},
+        prompts: {},
       },
       instructions:
-        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, audit Library hygiene, ingest local ebooks or folders or Calibre libraries, create/search/update/batch-update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, inspect EPUB Tables of Contents and read paginated chapter text, update Reading Progress, and sync Books to a Kindle.",
+        "Folio local-first book Library manager. Use the folio_* tools, folio:// resources (facets, audit, device status/profile, books/{bookId}, highlights, toc), and built-in prompts (triage_library, kindle_sync_session, summarize_highlights, reading_recap) to inspect Library Facets, audit Library hygiene, ingest local ebooks or folders or Calibre libraries, create/search/update/batch-update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, inspect EPUB Tables of Contents and read paginated chapter text, update Reading Progress, and sync Books to a Kindle.",
     },
   );
 
@@ -1141,6 +1627,32 @@ export function createFolioMcpServer<E>(
         ),
       );
   });
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: [...STATIC_RESOURCES],
+  }));
+
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+    resourceTemplates: [...RESOURCE_TEMPLATES],
+  }));
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const uri = request.params.uri;
+    const parsed = parseResourceUri(uri);
+    const outcome = await runtime.runPromise(readResourceEffect(uri, parsed));
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.result;
+  });
+
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: [...PROMPTS],
+  }));
+
+  server.setRequestHandler(GetPromptRequestSchema, async (request) =>
+    buildPromptResult(request.params.name, request.params.arguments),
+  );
 
   let disposed = false;
   const dispose = async (): Promise<void> => {
