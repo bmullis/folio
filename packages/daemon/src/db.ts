@@ -480,6 +480,11 @@ export interface LibraryRepoShape {
   readonly listHighlights: (
     query?: Partial<ListHighlightsQuery>,
   ) => Effect.Effect<ReadonlyArray<Highlight>, DatabaseError>;
+  readonly countHighlights: () => Effect.Effect<number, DatabaseError>;
+  readonly listUnlinkedHighlightIds: () => Effect.Effect<
+    ReadonlyArray<number>,
+    DatabaseError
+  >;
   readonly deleteHighlight: (
     id: number,
   ) => Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError>;
@@ -2079,6 +2084,43 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       return highlights;
     });
 
+  const countHighlights = (): Effect.Effect<number, DatabaseError> =>
+    Effect.gen(function* () {
+      const raw = yield* tryDb("countHighlights", () =>
+        db.query("SELECT COUNT(*) AS c FROM highlights").get(),
+      );
+      const decoded = yield* decodeUnknown(
+        CountRowSchema,
+        raw,
+        "countHighlights",
+      );
+      return decoded.c;
+    });
+
+  const listUnlinkedHighlightIds = (): Effect.Effect<
+    ReadonlyArray<number>,
+    DatabaseError
+  > =>
+    Effect.gen(function* () {
+      const rawRows = yield* tryDb("listUnlinkedHighlightIds.select", () =>
+        db
+          .query(
+            "SELECT id FROM highlights WHERE book_id IS NULL ORDER BY id ASC",
+          )
+          .all(),
+      );
+      const ids: number[] = [];
+      for (const raw of rawRows) {
+        const decoded = yield* decodeUnknown(
+          IdRowSchema,
+          raw,
+          "listUnlinkedHighlightIds.decode",
+        );
+        ids.push(decoded.id);
+      }
+      return ids;
+    });
+
   const deleteHighlight = (
     id: number,
   ): Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError> =>
@@ -2256,6 +2298,8 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     countSyncedBooks,
     upsertHighlights,
     listHighlights,
+    countHighlights,
+    listUnlinkedHighlightIds,
     deleteHighlight,
     getReadingProgress,
     upsertReadingProgress,

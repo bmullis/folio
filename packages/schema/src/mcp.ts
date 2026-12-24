@@ -10,6 +10,7 @@ import {
   Highlight,
   MetadataCandidate,
   NonNegativeInt,
+  ReadingStatus,
   TransportPreference,
 } from "./domain";
 
@@ -151,3 +152,48 @@ export const McpListHighlightsOutput = Schema.Struct({
   count: NonNegativeInt,
 });
 export type McpListHighlightsOutput = typeof McpListHighlightsOutput.Type;
+
+export const AuditBookSummary = Schema.Struct({
+  id: PositiveInt,
+  title: Schema.NonEmptyString,
+  authors: Schema.Array(Schema.String),
+  readingStatus: ReadingStatus,
+});
+export type AuditBookSummary = typeof AuditBookSummary.Type;
+
+export const LibraryAuditReport = Schema.Struct({
+  totalBooks: NonNegativeInt,
+  totalHighlights: NonNegativeInt,
+  missingCover: Schema.Array(AuditBookSummary),
+  missingDescription: Schema.Array(AuditBookSummary),
+  missingIsbn: Schema.Array(AuditBookSummary),
+  missingTags: Schema.Array(AuditBookSummary),
+  unsyncedReadingBooks: Schema.Array(AuditBookSummary),
+  unlinkedHighlightsCount: NonNegativeInt,
+  unlinkedHighlightIds: Schema.Array(PositiveInt),
+});
+export type LibraryAuditReport = typeof LibraryAuditReport.Type;
+
+export const McpBatchUpdateBooksInput = Schema.Struct({
+  bookIds: Schema.Array(PositiveInt).pipe(
+    Schema.minItems(1),
+    Schema.maxItems(100),
+  ),
+  ...UpdateBookInput.fields,
+});
+export type McpBatchUpdateBooksInput = typeof McpBatchUpdateBooksInput.Type;
+
+export const BatchUpdateBookError = Schema.Struct({
+  bookId: PositiveInt,
+  error: Schema.NonEmptyString,
+  message: Schema.String,
+});
+export type BatchUpdateBookError = typeof BatchUpdateBookError.Type;
+
+export const McpBatchUpdateBooksOutput = Schema.Struct({
+  updated: NonNegativeInt,
+  failed: NonNegativeInt,
+  books: Schema.Array(Book),
+  errors: Schema.Array(BatchUpdateBookError),
+});
+export type McpBatchUpdateBooksOutput = typeof McpBatchUpdateBooksOutput.Type;

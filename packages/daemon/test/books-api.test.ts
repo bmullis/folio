@@ -718,6 +718,9 @@ describe("HTTP daemon Books API", () => {
       searchMetadata: () => Effect.succeed([]),
       applyMetadata: () => Effect.fail(dbFailure),
       getFacets: () => Effect.fail(dbFailure),
+      auditLibrary: () => Effect.fail(dbFailure),
+      batchUpdateBooks: () =>
+        Effect.succeed({ updated: 0, failed: 0, books: [], errors: [] }),
       getHealth: () => Effect.fail(dbFailure),
       getDeviceProfile: () => Effect.fail(dbFailure),
       updateDeviceProfile: () => Effect.fail(dbFailure),
