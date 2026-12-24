@@ -21,6 +21,38 @@ export type ReaderMode = typeof ReaderMode.Type;
 export const NonNegativeInt = Schema.Int.pipe(Schema.nonNegative());
 export const Rating = Schema.Int.pipe(Schema.between(0, 5));
 export const PortNumber = Schema.Int.pipe(Schema.between(1, 65535));
+export const ProgressPercent = Schema.Finite.pipe(Schema.between(0, 100));
+
+export const ReadingProgress = Schema.Struct({
+  bookId: Schema.Int,
+  format: Schema.NonEmptyString,
+  locator: Schema.NonEmptyString,
+  percent: ProgressPercent,
+  updatedAt: Schema.String,
+});
+export type ReadingProgress = typeof ReadingProgress.Type;
+
+export const EpubSpineItem = Schema.Struct({
+  id: Schema.NonEmptyString,
+  href: Schema.NonEmptyString,
+  mediaType: Schema.NonEmptyString,
+});
+export type EpubSpineItem = typeof EpubSpineItem.Type;
+
+export const EpubTocItem = Schema.Struct({
+  label: Schema.NonEmptyString,
+  href: Schema.NonEmptyString,
+});
+export type EpubTocItem = typeof EpubTocItem.Type;
+
+export const EpubManifest = Schema.Struct({
+  bookId: Schema.Int,
+  title: Schema.NonEmptyString,
+  opfDir: Schema.String,
+  spine: Schema.Array(EpubSpineItem),
+  toc: Schema.Array(EpubTocItem),
+});
+export type EpubManifest = typeof EpubManifest.Type;
 
 export const BookFormat = Schema.Struct({
   id: Schema.Int,
@@ -55,6 +87,9 @@ export const Book = Schema.Struct({
   formats: Schema.Array(BookFormat),
   syncedToKindle: Schema.Boolean,
   kindleRemotePath: Schema.NullOr(Schema.String),
+  readingProgress: Schema.optionalWith(Schema.NullOr(ReadingProgress), {
+    exact: true,
+  }),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });

@@ -3,6 +3,7 @@ import {
   Book,
   NonNegativeInt,
   PortNumber,
+  ProgressPercent,
   Rating,
   ReaderMode,
   ReadingStatus,
@@ -105,6 +106,13 @@ export const UpdateBookInput = Schema.Struct({
   collectionIds: Schema.optionalWith(Schema.Array(Schema.Int), { exact: true }),
 });
 export type UpdateBookInput = typeof UpdateBookInput.Type;
+
+export const UpdateReadingProgressInput = Schema.Struct({
+  format: NonEmptyTrimmedString,
+  locator: NonEmptyTrimmedString,
+  percent: ProgressPercent,
+});
+export type UpdateReadingProgressInput = typeof UpdateReadingProgressInput.Type;
 
 export const ImportBookInput = Schema.Struct({
   filePath: NonEmptyTrimmedString,

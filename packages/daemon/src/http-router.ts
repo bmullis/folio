@@ -24,6 +24,7 @@ import {
   UpdateBookInput,
   UpdateCollectionInput,
   UpdateDeviceProfileInput,
+  UpdateReadingProgressInput,
   ValidationError,
 } from "@folio/schema";
 import {
@@ -359,6 +360,15 @@ function parseImportRequest(
   });
 }
 
+function extractRawPathname(rawUrl: string): string {
+  const withoutOrigin = rawUrl.replace(
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/,
+    "",
+  );
+  const cutIndex = withoutOrigin.search(/[?#]/);
+  return cutIndex >= 0 ? withoutOrigin.slice(0, cutIndex) : withoutOrigin;
+}
+
 export function handleRequest(
   request: Request,
 ): Effect.Effect<Response, never, LibraryService> {
@@ -589,6 +599,122 @@ export function handleRequest(
           headers: {
             "content-type": cover.contentType,
             "cache-control": "public, max-age=3600",
+          },
+        });
+      }
+
+      const progressMatch = /^\/api\/books\/([^/]+)\/progress$/.exec(pathname);
+      const rawProgressBookId = progressMatch?.[1];
+      if (rawProgressBookId !== undefined) {
+        if (method !== "GET" && method !== "PUT") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawProgressBookId, "book");
+        if (method === "GET") {
+          const progress = yield* library.getReadingProgress(bookId);
+          return jsonResponse(progress, 200);
+        }
+        const rawBody = yield* parseJsonBody(request);
+        const input = yield* decodeInput(UpdateReadingProgressInput, rawBody);
+        const saved = yield* library.updateReadingProgress(bookId, input);
+        return jsonResponse(saved, 200);
+      }
+
+      const formatFileMatch =
+        /^\/api\/books\/([^/]+)\/formats\/([^/]+)\/file$/.exec(pathname);
+      const rawFormatFileBookId = formatFileMatch?.[1];
+      const rawFormatName = formatFileMatch?.[2];
+      if (rawFormatFileBookId !== undefined && rawFormatName !== undefined) {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawFormatFileBookId, "book");
+        const formatFile = yield* library.getBookFormatFile(
+          bookId,
+          rawFormatName,
+        );
+        if (formatFile === null) {
+          return errorResponse(
+            404,
+            "NotFoundError",
+            `Format "${rawFormatName}" for book ${bookId} not found`,
+          );
+        }
+        return new Response(Buffer.from(formatFile.bytes), {
+          status: 200,
+          headers: {
+            "content-type": formatFile.contentType,
+            "content-disposition": "inline",
+            "content-length": String(formatFile.sizeBytes),
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+
+      const epubManifestMatch =
+        /^\/api\/books\/([^/]+)\/epub\/manifest$/.exec(pathname);
+      const rawManifestBookId = epubManifestMatch?.[1];
+      if (rawManifestBookId !== undefined) {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawManifestBookId, "book");
+        const manifest = yield* library.getEpubManifest(bookId);
+        if (manifest === null) {
+          return errorResponse(
+            404,
+            "NotFoundError",
+            `EPUB format for book ${bookId} not found`,
+          );
+        }
+        return jsonResponse(manifest, 200);
+      }
+
+      const rawPathname = extractRawPathname(request.url);
+      const epubResourceMatch =
+        /^\/api\/books\/([^/]+)\/epub\/resource\/(.*)$/.exec(rawPathname) ??
+        /^\/api\/books\/([^/]+)\/epub\/resource\/(.*)$/.exec(pathname);
+      const rawResourceBookId = epubResourceMatch?.[1];
+      const rawResourcePath = epubResourceMatch?.[2];
+      if (rawResourceBookId !== undefined && rawResourcePath !== undefined) {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawResourceBookId, "book");
+        const resource = yield* library.getEpubResource(
+          bookId,
+          rawResourcePath,
+        );
+        if (resource === null) {
+          return errorResponse(
+            404,
+            "NotFoundError",
+            `EPUB resource "${rawResourcePath}" for book ${bookId} not found`,
+          );
+        }
+        return new Response(Buffer.from(resource.bytes), {
+          status: 200,
+          headers: {
+            "content-type": resource.contentType,
+            "x-content-type-options": "nosniff",
+            "content-security-policy":
+              "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'",
           },
         });
       }

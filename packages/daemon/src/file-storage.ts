@@ -20,6 +20,12 @@ export interface CoverData {
   readonly contentType: string;
 }
 
+export interface BookFormatFileData {
+  readonly bytes: Uint8Array;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+}
+
 export interface StoreBookFormatParams {
   readonly bookId: number;
   readonly title: string;
@@ -49,6 +55,9 @@ export interface FileStorageShape {
   readonly readCover: (
     coverPath: string,
   ) => Effect.Effect<CoverData | null, StorageError>;
+  readonly readBookFormat: (
+    filePath: string,
+  ) => Effect.Effect<BookFormatFileData | null, StorageError>;
   readonly deleteCover: (coverPath: string) => Effect.Effect<void, StorageError>;
   readonly deleteBookFiles: (
     bookId: number,
@@ -157,6 +166,24 @@ export function coverContentType(filePath: string): string {
   }
 }
 
+export function bookFormatContentType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case ".pdf":
+      return "application/pdf";
+    case ".epub":
+      return "application/epub+zip";
+    case ".azw3":
+      return "application/vnd.amazon.ebook";
+    case ".mobi":
+      return "application/x-mobipocket-ebook";
+    case ".cbz":
+      return "application/vnd.comicbook+zip";
+    default:
+      return "application/octet-stream";
+  }
+}
+
 export function computeSha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -243,6 +270,44 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
     );
   };
 
+  const readBookFormat = (
+    filePath: string,
+  ): Effect.Effect<BookFormatFileData | null, StorageError> => {
+    if (filePath.length === 0 || filePath.includes("\0")) {
+      return Effect.succeed(null);
+    }
+    const resolvedBooksDir = path.resolve(config.booksDir);
+    const resolvedTarget = path.resolve(resolvedBooksDir, filePath);
+    if (!isInsideDirectory(resolvedBooksDir, resolvedTarget)) {
+      return Effect.succeed(null);
+    }
+
+    return Effect.tryPromise({
+      try: async () => {
+        const realBooksDir = await fs.realpath(resolvedBooksDir);
+        const realTarget = await fs.realpath(resolvedTarget);
+        if (!isInsideDirectory(realBooksDir, realTarget)) {
+          return null;
+        }
+        const buf = await fs.readFile(realTarget);
+        const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        return {
+          bytes,
+          contentType: bookFormatContentType(realTarget),
+          sizeBytes: bytes.byteLength,
+        };
+      },
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catchAll((cause) => {
+        if (isEnoent(cause)) {
+          return Effect.succeed(null);
+        }
+        return Effect.fail(toStorageError(filePath, cause));
+      }),
+    );
+  };
+
   const deleteCover = (
     coverPath: string,
   ): Effect.Effect<void, StorageError> =>
@@ -300,6 +365,7 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
     storeBookFormat,
     storeCover,
     readCover,
+    readBookFormat,
     deleteCover,
     deleteBookFiles,
   };

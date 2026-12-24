@@ -241,7 +241,7 @@ function makeToolDefinitions(): ReadonlyArray<ToolDefinition> {
       spec: {
         name: "folio_get_book",
         description:
-          "Get full details for a single Book by ID, including metadata, Tags, Collections, Book Formats, and Kindle Device Sync status.",
+          "Get full details for a single Book by ID, including metadata, Tags, Collections, Book Formats, Reading Progress, and Kindle Device Sync status.",
         inputSchema: toToolObjectSchema(McpGetBookInput),
         outputSchema: toToolObjectSchema(Book),
         annotations: {
