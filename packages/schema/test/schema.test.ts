@@ -47,12 +47,16 @@ import {
   McpDeleteHighlightOutput,
   McpEmptyInput,
   McpGetBookInput,
+  McpGetBookTocInput,
+  McpGetBookTocOutput,
   McpImportBookInput,
   McpImportFolderInput,
   McpListBooksOutput,
   McpListCollectionsOutput,
   McpListHighlightsOutput,
   McpManageCollectionInput,
+  McpReadBookChapterInput,
+  McpReadBookChapterOutput,
   McpSearchMetadataOutput,
   McpSyncBookInput,
   McpUpdateBookInput,
@@ -840,6 +844,127 @@ describe("@folio/schema MCP tool contracts", () => {
         }),
       ),
     ).toBe(true);
+
+    expect(
+      Schema.decodeUnknownSync(McpGetBookTocInput)({ bookId: 3 }),
+    ).toEqual({ bookId: 3 });
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpGetBookTocInput)({ bookId: 0 }),
+      ),
+    ).toBe(true);
+
+    const tocOut = Schema.decodeUnknownSync(McpGetBookTocOutput)({
+      bookId: 3,
+      title: "Dune",
+      opfDir: "OEBPS",
+      spine: [
+        {
+          id: "ch1",
+          href: "OEBPS/ch1.xhtml",
+          mediaType: "application/xhtml+xml",
+        },
+      ],
+      toc: [{ label: "Chapter 1", href: "OEBPS/ch1.xhtml#start" }],
+      totalChapters: 1,
+    });
+    expect(Schema.encodeSync(McpGetBookTocOutput)(tocOut)).toEqual(tocOut);
+
+    const readDefault = Schema.decodeUnknownSync(McpReadBookChapterInput)({
+      bookId: 3,
+    });
+    expect(readDefault).toEqual({
+      bookId: 3,
+      offset: 0,
+      maxChars: 12000,
+    });
+
+    const readByHref = Schema.decodeUnknownSync(McpReadBookChapterInput)({
+      bookId: 3,
+      href: "  OEBPS/ch1.xhtml#intro  ",
+      offset: 500,
+      maxChars: 50000,
+    });
+    expect(readByHref).toEqual({
+      bookId: 3,
+      href: "OEBPS/ch1.xhtml#intro",
+      offset: 500,
+      maxChars: 50000,
+    });
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpReadBookChapterInput)({
+          bookId: 3,
+          maxChars: 499,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpReadBookChapterInput)({
+          bookId: 3,
+          maxChars: 50001,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpReadBookChapterInput)({
+          bookId: 3,
+          offset: -1,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpReadBookChapterInput)({
+          bookId: 3,
+          chapterIndex: -1,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpReadBookChapterInput)({
+          bookId: 3,
+          href: "   ",
+        }),
+      ),
+    ).toBe(true);
+
+    const chapterOut = Schema.decodeUnknownSync(McpReadBookChapterOutput)({
+      bookId: 3,
+      chapterIndex: 0,
+      totalChapters: 2,
+      href: "OEBPS/ch1.xhtml",
+      title: "Chapter 1",
+      text: "In the beginning...",
+      offset: 0,
+      totalChars: 2000,
+      truncated: true,
+      nextOffset: 500,
+    });
+    expect(Schema.encodeSync(McpReadBookChapterOutput)(chapterOut)).toEqual(
+      chapterOut,
+    );
+
+    const chapterOutNullTitle = Schema.decodeUnknownSync(
+      McpReadBookChapterOutput,
+    )({
+      bookId: 3,
+      chapterIndex: 1,
+      totalChapters: 2,
+      href: "OEBPS/ch2.xhtml",
+      title: null,
+      text: "The end.",
+      offset: 0,
+      totalChars: 8,
+      truncated: false,
+      nextOffset: null,
+    });
+    expect(chapterOutNullTitle.title).toBeNull();
+    expect(chapterOutNullTitle.nextOffset).toBeNull();
   });
 
   test("validates LibraryAuditReport and McpBatchUpdateBooks schemas", () => {
@@ -973,6 +1098,8 @@ describe("@folio/schema MCP tool contracts", () => {
       UpdateDeviceProfileInput,
       McpUpdateReadingProgressInput,
       McpBatchUpdateBooksInput,
+      McpGetBookTocInput,
+      McpReadBookChapterInput,
       LibraryFacets,
       LibraryAuditReport,
       McpBatchUpdateBooksOutput,
@@ -991,6 +1118,8 @@ describe("@folio/schema MCP tool contracts", () => {
       McpSearchMetadataOutput,
       McpListHighlightsOutput,
       SyncStatus,
+      McpGetBookTocOutput,
+      McpReadBookChapterOutput,
     ];
 
     for (const schema of schemas) {

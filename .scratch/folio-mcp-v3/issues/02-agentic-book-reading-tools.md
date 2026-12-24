@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Full LibraryService MCP tool parity
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `@folio/schema` defines `McpReadBookChapterInput` (`bookId`, optional `chapterIndex` or `href`, `offset`, `maxChars` default 12000 / max 50000) and `McpReadBookChapterOutput` (`bookId`, `chapterIndex`, `totalChapters`, `href`, `title`, `text`, `offset`, `totalChars`, `truncated`, `nextOffset`)
-- [ ] `LibraryService.readBookChapter` extracts chapter XHTML safely via `EpubExtractor`, strips `<script>`/`<style>`/tags into clean readable plain text with decoded entities, applies `offset`/`maxChars` pagination, and returns a clear typed error when the Book has no EPUB format or an out-of-range chapter
-- [ ] `mcp-server.ts` exposes `folio_get_book_toc` and `folio_read_book_chapter` with `readOnlyHint: true`, `outputSchema`, and `structuredContent`
-- [ ] `InMemoryTransport` tests verify TOC retrieval, chapter reading by index and by href, pagination (`truncated: true` + `nextOffset` continuation), `<script>`/`<style>` stripping, and non-EPUB/out-of-range error handling
+- [x] `@folio/schema` defines `McpReadBookChapterInput` (`bookId`, optional `chapterIndex` or `href`, `offset`, `maxChars` default 12000 / max 50000) and `McpReadBookChapterOutput` (`bookId`, `chapterIndex`, `totalChapters`, `href`, `title`, `text`, `offset`, `totalChars`, `truncated`, `nextOffset`)
+- [x] `LibraryService.readBookChapter` extracts chapter XHTML safely via `EpubExtractor`, strips `<script>`/`<style>`/tags into clean readable plain text with decoded entities, applies `offset`/`maxChars` pagination, and returns a clear typed error when the Book has no EPUB format or an out-of-range chapter
+- [x] `mcp-server.ts` exposes `folio_get_book_toc` and `folio_read_book_chapter` with `readOnlyHint: true`, `outputSchema`, and `structuredContent`
+- [x] `InMemoryTransport` tests verify TOC retrieval, chapter reading by index and by href, pagination (`truncated: true` + `nextOffset` continuation), `<script>`/`<style>` stripping, and non-EPUB/out-of-range error handling

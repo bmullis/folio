@@ -735,6 +735,7 @@ describe("HTTP daemon Books API", () => {
       getBookFormatFile: () => Effect.fail(dbFailure),
       getEpubManifest: () => Effect.fail(dbFailure),
       getEpubResource: () => Effect.fail(dbFailure),
+      readBookChapter: () => Effect.fail(dbFailure),
     });
 
     const failingRouter = createRouter(failingLayer);

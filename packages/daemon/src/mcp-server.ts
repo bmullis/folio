@@ -45,12 +45,16 @@ import {
   McpDeleteHighlightOutput,
   McpEmptyInput,
   McpGetBookInput,
+  McpGetBookTocInput,
+  McpGetBookTocOutput,
   McpImportBookInput,
   McpImportFolderInput,
   McpListBooksOutput,
   McpListCollectionsOutput,
   McpListHighlightsOutput,
   McpManageCollectionInput,
+  McpReadBookChapterInput,
+  McpReadBookChapterOutput,
   McpSearchMetadataOutput,
   McpSyncBookInput,
   McpUpdateBookInput,
@@ -931,6 +935,69 @@ function makeToolDefinitions(): ReadonlyArray<ToolDefinition> {
           return yield* encodeToolSuccess(McpBatchUpdateBooksOutput, result);
         }),
     },
+    {
+      spec: {
+        name: "folio_get_book_toc",
+        description:
+          "Get an EPUB Book's Table of Contents (TOC) and reading spine (ordered chapters with hrefs and totalChapters) so you can navigate and read specific chapters.",
+        inputSchema: toToolObjectSchema(McpGetBookTocInput),
+        outputSchema: toToolObjectSchema(McpGetBookTocOutput),
+        annotations: {
+          title: "Get Book Table of Contents",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpGetBookTocInput, rawArgs);
+          const library = yield* LibraryService;
+          const manifest = yield* library.getEpubManifest(input.bookId);
+          if (manifest === null) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Book ${input.bookId} does not have an EPUB format`,
+                field: "bookId",
+              }),
+            );
+          }
+          const output: McpGetBookTocOutput = {
+            bookId: manifest.bookId,
+            title: manifest.title,
+            opfDir: manifest.opfDir,
+            spine: manifest.spine,
+            toc: manifest.toc,
+            totalChapters: manifest.spine.length,
+          };
+          return yield* encodeToolSuccess(McpGetBookTocOutput, output);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_read_book_chapter",
+        description:
+          "Read a bounded, clean plain-text slice of an EPUB Book chapter by 0-based chapterIndex or spine/TOC href (strips XHTML tags/scripts/styles, decodes entities, and supports offset/maxChars pagination).",
+        inputSchema: toToolObjectSchema(McpReadBookChapterInput),
+        outputSchema: toToolObjectSchema(McpReadBookChapterOutput),
+        annotations: {
+          title: "Read Book Chapter",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(
+            McpReadBookChapterInput,
+            rawArgs,
+          );
+          const library = yield* LibraryService;
+          const chapter = yield* library.readBookChapter(input);
+          return yield* encodeToolSuccess(McpReadBookChapterOutput, chapter);
+        }),
+    },
   ];
 }
 
@@ -1048,7 +1115,7 @@ export function createFolioMcpServer<E>(
         tools: {},
       },
       instructions:
-        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, audit Library hygiene, ingest local ebooks or folders or Calibre libraries, create/search/update/batch-update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, update Reading Progress, and sync Books to a Kindle.",
+        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, audit Library hygiene, ingest local ebooks or folders or Calibre libraries, create/search/update/batch-update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, inspect EPUB Tables of Contents and read paginated chapter text, update Reading Progress, and sync Books to a Kindle.",
     },
   );
 

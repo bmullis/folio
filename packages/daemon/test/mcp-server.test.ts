@@ -25,9 +25,11 @@ import {
   LibraryFacets,
   McpBatchUpdateBooksOutput,
   McpDeleteHighlightOutput,
+  McpGetBookTocOutput,
   McpListBooksOutput,
   McpListCollectionsOutput,
   McpListHighlightsOutput,
+  McpReadBookChapterOutput,
   McpSearchMetadataOutput,
   MetadataFetchError,
   ReadingProgress,
@@ -72,6 +74,104 @@ function buildMinimalEpub(title: string, author = "Ada Lovelace"): Uint8Array {
     "META-INF/container.xml": strToU8(containerXml),
     "OEBPS/content.opf": strToU8(opfXml),
   });
+}
+
+function buildMultiChapterEpub(): {
+  readonly bytes: Uint8Array;
+  readonly longChapterParagraphs: ReadonlyArray<string>;
+} {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml" />
+  </rootfiles>
+</container>`;
+
+  const opfXml = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>The Agentic Reader</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />
+    <item id="ch1" href="chapters/ch1.xhtml" media-type="application/xhtml+xml" />
+    <item id="ch2" href="chapters/ch2.xhtml" media-type="application/xhtml+xml" />
+    <item id="ch3" href="chapters/ch3.xhtml" media-type="application/xhtml+xml" />
+  </manifest>
+  <spine>
+    <itemref idref="ch1" />
+    <itemref idref="ch2" />
+    <itemref idref="ch3" />
+  </spine>
+</package>`;
+
+  const navXml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops">
+  <head><title>Table of Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <ol>
+        <li><a href="chapters/ch1.xhtml#intro">Chapter 1: Entities &amp; Safety</a></li>
+        <li><a href="chapters/ch2.xhtml#sec1">Chapter 2: Long Paginated Chapter</a></li>
+        <li><a href="chapters/ch3.xhtml">Chapter 3: Epilogue</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Chapter 1 &amp; Prologue</title>
+    <style>body { color: crimson; }</style>
+    <script>window.headInjected = true;</script>
+  </head>
+  <body>
+    <!-- Secret editorial comment that should never appear -->
+    <h1 id="intro">Chapter 1: Beginning</h1>
+    <p>Hello &lt;world&gt; &amp; &quot;friends&quot; &#39;here&#39; &apos;now&apos;!</p>
+    <p>Literal entity test: &amp;lt;tag&amp;gt; and &amp;#60;stay-escaped&amp;#62;.</p>
+    <script type="text/javascript">alert("body-script-secret");</script>
+    <style>.hidden { display: none; }</style>
+    <blockquote>Line one<br/>Line two&nbsp;&#x2014;&nbsp;end.</blockquote>
+  </body>
+</html>`;
+
+  const longChapterParagraphs = Array.from(
+    { length: 20 },
+    (_, i) =>
+      `Paragraph ${String(i + 1).padStart(2, "0")}: The analytical engine weaves algebraic patterns just as the Jacquard loom weaves flowers and leaves.`,
+  );
+  const ch2Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Long Chapter</title></head>
+  <body>
+    <h1 id="sec1">Long Chapter</h1>
+    ${longChapterParagraphs.map((p) => `<p>${p}</p>`).join("\n    ")}
+  </body>
+</html>`;
+
+  const ch3Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head></head>
+  <body>
+    <p>Finis.</p>
+  </body>
+</html>`;
+
+  return {
+    bytes: zipSync({
+      mimetype: strToU8("application/epub+zip"),
+      "META-INF/container.xml": strToU8(containerXml),
+      "OEBPS/content.opf": strToU8(opfXml),
+      "OEBPS/nav.xhtml": strToU8(navXml),
+      "OEBPS/chapters/ch1.xhtml": strToU8(ch1Xhtml),
+      "OEBPS/chapters/ch2.xhtml": strToU8(ch2Xhtml),
+      "OEBPS/chapters/ch3.xhtml": strToU8(ch3Xhtml),
+    }),
+    longChapterParagraphs,
+  };
 }
 
 interface TestHarnessOptions {
@@ -325,7 +425,7 @@ function parseToolError(result: unknown): ErrorResponse {
 }
 
 describe("Folio MCP Server", () => {
-  test("listTools advertises all 24 Folio tools with valid object schemas and annotations", async () => {
+  test("listTools advertises all 26 Folio tools with valid object schemas and annotations", async () => {
     const { client } = await createTestHarness();
     const { tools } = await client.listTools();
 
@@ -339,6 +439,7 @@ describe("Folio MCP Server", () => {
       "folio_delete_highlight",
       "folio_device_status",
       "folio_get_book",
+      "folio_get_book_toc",
       "folio_get_device_profile",
       "folio_get_facets",
       "folio_import_book",
@@ -350,6 +451,7 @@ describe("Folio MCP Server", () => {
       "folio_list_highlights",
       "folio_manage_collection",
       "folio_preview_calibre_import",
+      "folio_read_book_chapter",
       "folio_search_metadata",
       "folio_sync_book",
       "folio_update_book",
@@ -370,6 +472,24 @@ describe("Folio MCP Server", () => {
     expect(
       byName.get("folio_get_device_profile")?.annotations?.readOnlyHint,
     ).toBe(true);
+    expect(
+      byName.get("folio_get_book_toc")?.annotations?.readOnlyHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_get_book_toc")?.annotations?.idempotentHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_get_book_toc")?.annotations?.openWorldHint,
+    ).toBe(false);
+    expect(
+      byName.get("folio_read_book_chapter")?.annotations?.readOnlyHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_read_book_chapter")?.annotations?.idempotentHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_read_book_chapter")?.annotations?.openWorldHint,
+    ).toBe(false);
     expect(
       byName.get("folio_apply_metadata")?.annotations?.openWorldHint,
     ).toBe(true);
@@ -1632,6 +1752,237 @@ describe("Folio MCP Server", () => {
     expect(overLimitErr.error).toBe("ValidationError");
   });
 
+  test("folio_get_book_toc and folio_read_book_chapter read TOC, strip XHTML/scripts/styles, paginate, and report errors", async () => {
+    const { client, runtime } = await createTestHarness();
+    const fixture = buildMultiChapterEpub();
+
+    const importedEpub = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importBook({
+          kind: "bytes",
+          fileName: "agentic-reader.epub",
+          bytes: fixture.bytes,
+        }),
+      ),
+    );
+    const epubBookId = importedEpub.book.id;
+
+    const importedPdf = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importBook({
+          kind: "bytes",
+          fileName: "manual.pdf",
+          bytes: new TextEncoder().encode(
+            "%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n",
+          ),
+        }),
+      ),
+    );
+    const pdfBookId = importedPdf.book.id;
+
+    // 1. folio_get_book_toc returns spine, toc, and totalChapters
+    const toc = parseToolJson(
+      await client.callTool({
+        name: "folio_get_book_toc",
+        arguments: { bookId: epubBookId },
+      }),
+      McpGetBookTocOutput,
+    );
+    expect(toc.bookId).toBe(epubBookId);
+    expect(toc.title).toBe("The Agentic Reader");
+    expect(toc.opfDir).toBe("OEBPS");
+    expect(toc.totalChapters).toBe(3);
+    expect(toc.spine.map((s) => s.href)).toEqual([
+      "OEBPS/chapters/ch1.xhtml",
+      "OEBPS/chapters/ch2.xhtml",
+      "OEBPS/chapters/ch3.xhtml",
+    ]);
+    expect(toc.toc).toEqual([
+      {
+        label: "Chapter 1: Entities & Safety",
+        href: "OEBPS/chapters/ch1.xhtml#intro",
+      },
+      {
+        label: "Chapter 2: Long Paginated Chapter",
+        href: "OEBPS/chapters/ch2.xhtml#sec1",
+      },
+      {
+        label: "Chapter 3: Epilogue",
+        href: "OEBPS/chapters/ch3.xhtml",
+      },
+    ]);
+
+    // 2. Read chapter 0 by default (omitting chapterIndex & href) and verify stripping + entity decoding
+    const ch1Default = parseToolJson(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: { bookId: epubBookId },
+      }),
+      McpReadBookChapterOutput,
+    );
+    expect(ch1Default.bookId).toBe(epubBookId);
+    expect(ch1Default.chapterIndex).toBe(0);
+    expect(ch1Default.totalChapters).toBe(3);
+    expect(ch1Default.href).toBe("OEBPS/chapters/ch1.xhtml");
+    expect(ch1Default.title).toBe("Chapter 1 & Prologue");
+    expect(ch1Default.offset).toBe(0);
+    expect(ch1Default.truncated).toBe(false);
+    expect(ch1Default.nextOffset).toBeNull();
+    expect(ch1Default.totalChars).toBe(ch1Default.text.length);
+    // Script, style, and comments stripped
+    expect(ch1Default.text).not.toContain("headInjected");
+    expect(ch1Default.text).not.toContain("body-script-secret");
+    expect(ch1Default.text).not.toContain("crimson");
+    expect(ch1Default.text).not.toContain("display: none");
+    expect(ch1Default.text).not.toContain("Secret editorial comment");
+    // Entities decoded without double-decoding
+    expect(ch1Default.text).toContain('Hello <world> & "friends" \'here\' \'now\'!');
+    expect(ch1Default.text).toContain(
+      "Literal entity test: &lt;tag&gt; and &#60;stay-escaped&#62;.",
+    );
+    expect(ch1Default.text).toContain("Line one\nLine two \u2014 end.");
+
+    // 3. Read chapter 0 by full TOC href with #fragment
+    const ch1ByHref = parseToolJson(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: {
+          bookId: epubBookId,
+          href: "OEBPS/chapters/ch1.xhtml#intro",
+        },
+      }),
+      McpReadBookChapterOutput,
+    );
+    expect(ch1ByHref).toEqual(ch1Default);
+
+    // 4. Read chapter 1 by opfDir-relative href with #fragment and paginate with maxChars: 500
+    const pages: string[] = [];
+    let currentOffset = 0;
+    let totalChars = 0;
+    let pageCount = 0;
+    while (true) {
+      const page = parseToolJson(
+        await client.callTool({
+          name: "folio_read_book_chapter",
+          arguments: {
+            bookId: epubBookId,
+            href: "chapters/ch2.xhtml#sec1",
+            offset: currentOffset,
+            maxChars: 500,
+          },
+        }),
+        McpReadBookChapterOutput,
+      );
+      expect(page.chapterIndex).toBe(1);
+      expect(page.href).toBe("OEBPS/chapters/ch2.xhtml");
+      expect(page.title).toBe("Long Chapter");
+      expect(page.offset).toBe(currentOffset);
+      expect(page.text.length).toBeLessThanOrEqual(500);
+      totalChars = page.totalChars;
+      pages.push(page.text);
+      pageCount += 1;
+
+      if (!page.truncated) {
+        expect(page.nextOffset).toBeNull();
+        break;
+      }
+      expect(page.nextOffset).toBe(currentOffset + page.text.length);
+      if (page.nextOffset === null) {
+        break;
+      }
+      currentOffset = page.nextOffset;
+    }
+
+    expect(pageCount).toBeGreaterThanOrEqual(3);
+    const reassembled = pages.join("");
+    expect(reassembled.length).toBe(totalChars);
+    expect(reassembled).toContain(fixture.longChapterParagraphs[0] ?? "");
+    expect(reassembled).toContain(
+      fixture.longChapterParagraphs[fixture.longChapterParagraphs.length - 1] ??
+        "",
+    );
+
+    // 5. Read chapter 2 by chapterIndex (falls back to TOC label when <title> is missing)
+    const ch3 = parseToolJson(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: { bookId: epubBookId, chapterIndex: 2 },
+      }),
+      McpReadBookChapterOutput,
+    );
+    expect(ch3.chapterIndex).toBe(2);
+    expect(ch3.title).toBe("Chapter 3: Epilogue");
+    expect(ch3.text).toBe("Finis.");
+    expect(ch3.truncated).toBe(false);
+    expect(ch3.nextOffset).toBeNull();
+
+    // 6. Error handling: PDF-only Book, missing Book, out-of-range chapterIndex, unknown href, path traversal
+    const pdfTocErr = parseToolError(
+      await client.callTool({
+        name: "folio_get_book_toc",
+        arguments: { bookId: pdfBookId },
+      }),
+    );
+    expect(pdfTocErr.error).toBe("ValidationError");
+    expect(pdfTocErr.message).toContain("EPUB");
+
+    const pdfChapterErr = parseToolError(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: { bookId: pdfBookId },
+      }),
+    );
+    expect(pdfChapterErr.error).toBe("ValidationError");
+    expect(pdfChapterErr.message).toContain("EPUB");
+
+    const missingBookTocErr = parseToolError(
+      await client.callTool({
+        name: "folio_get_book_toc",
+        arguments: { bookId: 99999 },
+      }),
+    );
+    expect(missingBookTocErr.error).toBe("BookNotFoundError");
+
+    const missingBookChapterErr = parseToolError(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: { bookId: 99999, chapterIndex: 0 },
+      }),
+    );
+    expect(missingBookChapterErr.error).toBe("BookNotFoundError");
+
+    const outOfRangeErr = parseToolError(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: { bookId: epubBookId, chapterIndex: 99 },
+      }),
+    );
+    expect(outOfRangeErr.error).toBe("ValidationError");
+    expect(outOfRangeErr.message).toContain("out of range");
+
+    const unknownHrefErr = parseToolError(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: {
+          bookId: epubBookId,
+          href: "OEBPS/chapters/does-not-exist.xhtml",
+        },
+      }),
+    );
+    expect(unknownHrefErr.error).toBe("ValidationError");
+
+    const traversalHrefErr = parseToolError(
+      await client.callTool({
+        name: "folio_read_book_chapter",
+        arguments: {
+          bookId: epubBookId,
+          href: "../etc/passwd",
+        },
+      }),
+    );
+    expect(traversalHrefErr.error).toBe("ValidationError");
+  });
+
   test("stdio entrypoint src/mcp.ts serves MCP over stdio without polluting stdout", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "folio-mcp-stdio-"));
     const daemonDir = path.resolve(import.meta.dir, "..");
@@ -1660,7 +2011,7 @@ describe("Folio MCP Server", () => {
     await client.connect(transport);
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(26);
 
     const facets = parseToolJson(
       await client.callTool({

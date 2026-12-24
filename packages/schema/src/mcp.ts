@@ -7,6 +7,8 @@ import {
 import {
   Book,
   Collection,
+  EpubSpineItem,
+  EpubTocItem,
   Highlight,
   MetadataCandidate,
   NonNegativeInt,
@@ -197,3 +199,55 @@ export const McpBatchUpdateBooksOutput = Schema.Struct({
   errors: Schema.Array(BatchUpdateBookError),
 });
 export type McpBatchUpdateBooksOutput = typeof McpBatchUpdateBooksOutput.Type;
+
+export const McpGetBookTocInput = Schema.Struct({
+  bookId: PositiveInt,
+});
+export type McpGetBookTocInput = typeof McpGetBookTocInput.Type;
+
+export const McpGetBookTocOutput = Schema.Struct({
+  bookId: PositiveInt,
+  title: Schema.NonEmptyString,
+  opfDir: Schema.String,
+  spine: Schema.Array(EpubSpineItem),
+  toc: Schema.Array(EpubTocItem),
+  totalChapters: NonNegativeInt,
+});
+export type McpGetBookTocOutput = typeof McpGetBookTocOutput.Type;
+
+export const McpReadBookChapterInput = Schema.Struct({
+  bookId: PositiveInt,
+  chapterIndex: Schema.optionalWith(NonNegativeInt, { exact: true }),
+  href: Schema.optionalWith(NonEmptyTrimmedString, { exact: true }),
+  offset: Schema.optionalWith(NonNegativeInt, {
+    exact: true,
+    default: () => 0,
+  }),
+  maxChars: Schema.optionalWith(
+    Schema.Int.pipe(
+      Schema.greaterThanOrEqualTo(500),
+      Schema.lessThanOrEqualTo(50000),
+    ),
+    {
+      exact: true,
+      default: () => 12000,
+    },
+  ),
+});
+export type McpReadBookChapterInput = typeof McpReadBookChapterInput.Type;
+export type McpReadBookChapterInputEncoded =
+  typeof McpReadBookChapterInput.Encoded;
+
+export const McpReadBookChapterOutput = Schema.Struct({
+  bookId: PositiveInt,
+  chapterIndex: NonNegativeInt,
+  totalChapters: NonNegativeInt,
+  href: Schema.NonEmptyString,
+  title: Schema.NullOr(Schema.String),
+  text: Schema.String,
+  offset: NonNegativeInt,
+  totalChars: NonNegativeInt,
+  truncated: Schema.Boolean,
+  nextOffset: Schema.NullOr(NonNegativeInt),
+});
+export type McpReadBookChapterOutput = typeof McpReadBookChapterOutput.Type;
