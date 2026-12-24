@@ -2,18 +2,26 @@ import { Either, ParseResult, Schema } from "effect";
 import {
   Book,
   Collection,
+  DeviceProfile,
   ErrorResponse,
   HealthResponse,
+  Highlight,
   ImportBookResponse,
+  ImportClippingsResult,
   LibraryFacets,
   MetadataCandidate,
+  SyncStatus,
   type ApplyMetadataInputEncoded,
   type CreateBookInputEncoded,
   type CreateCollectionInputEncoded,
+  type ImportClippingsInputEncoded,
   type ListBooksQueryEncoded,
+  type ListHighlightsQueryEncoded,
   type MetadataSearchQueryEncoded,
+  type SyncBookInput,
   type UpdateBookInput,
   type UpdateCollectionInput,
+  type UpdateDeviceProfileInput,
 } from "@folio/schema";
 
 export const DEFAULT_DAEMON_BASE_URL = "http://127.0.0.1:4747";
@@ -102,10 +110,32 @@ export type FolioClientError =
 
 const BooksArraySchema = Schema.Array(Book);
 const CollectionsArraySchema = Schema.Array(Collection);
+const HighlightsArraySchema = Schema.Array(Highlight);
 const MetadataCandidatesArraySchema = Schema.Array(MetadataCandidate);
 
 function normalizeBaseUrl(rawUrl: string): string {
   return rawUrl.replace(/\/+$/, "");
+}
+
+function buildListHighlightsSearchParams(
+  query?: Partial<ListHighlightsQueryEncoded>,
+): string {
+  if (!query) return "";
+  const params = new URLSearchParams();
+  if (query.bookId !== undefined) {
+    params.set("bookId", String(query.bookId));
+  }
+  if (query.search !== undefined) {
+    const trimmed = query.search.trim();
+    if (trimmed.length > 0) {
+      params.set("search", trimmed);
+    }
+  }
+  if (query.limit !== undefined) {
+    params.set("limit", String(query.limit));
+  }
+  const serialized = params.toString();
+  return serialized.length > 0 ? `?${serialized}` : "";
 }
 
 function buildMetadataSearchParams(
@@ -317,6 +347,69 @@ export class FolioClient {
     return this.request(`/api/books/${bookId}/apply-metadata`, Book, {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  }
+
+  async listHighlights(
+    query?: Partial<ListHighlightsQueryEncoded>,
+  ): Promise<readonly Highlight[]> {
+    const qs = buildListHighlightsSearchParams(query);
+    return this.request(`/api/highlights${qs}`, HighlightsArraySchema);
+  }
+
+  async importClippings(
+    input: ImportClippingsInputEncoded,
+  ): Promise<ImportClippingsResult> {
+    return this.request("/api/highlights/import", ImportClippingsResult, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteHighlight(id: number): Promise<Highlight> {
+    return this.request(`/api/highlights/${id}`, Highlight, {
+      method: "DELETE",
+    });
+  }
+
+  async getDeviceProfile(): Promise<DeviceProfile> {
+    return this.request("/api/device/profile", DeviceProfile);
+  }
+
+  async updateDeviceProfile(
+    input: UpdateDeviceProfileInput,
+  ): Promise<DeviceProfile> {
+    return this.request("/api/device/profile", DeviceProfile, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getDeviceStatus(): Promise<SyncStatus> {
+    return this.request("/api/device/status", SyncStatus);
+  }
+
+  async syncBookToKindle(
+    bookId: number,
+    input?: SyncBookInput,
+  ): Promise<Book> {
+    return this.request(
+      `/api/books/${bookId}/sync`,
+      Book,
+      input !== undefined
+        ? {
+            method: "POST",
+            body: JSON.stringify(input),
+          }
+        : {
+            method: "POST",
+          },
+    );
+  }
+
+  async unsyncBookFromKindle(bookId: number): Promise<Book> {
+    return this.request(`/api/books/${bookId}/sync`, Book, {
+      method: "DELETE",
     });
   }
 

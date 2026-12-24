@@ -13,6 +13,7 @@ export type SidebarSelection =
   | { readonly kind: "status"; readonly status: ReadingStatus }
   | { readonly kind: "synced" }
   | { readonly kind: "highlights" }
+  | { readonly kind: "kindle" }
   | { readonly kind: "collection"; readonly collectionId: number }
   | { readonly kind: "author"; readonly author: string }
   | { readonly kind: "series"; readonly series: string }
@@ -149,7 +150,10 @@ export function libraryReducer(
         ...state,
         selection: action.selection,
         selectedBookId:
-          action.selection.kind === "highlights" ? null : state.selectedBookId,
+          action.selection.kind === "highlights" ||
+          action.selection.kind === "kindle"
+            ? null
+            : state.selectedBookId,
       };
     case "SET_VIEW_MODE":
       return {
@@ -209,6 +213,8 @@ export function sidebarSelectionToId(selection: SidebarSelection): string {
       return "synced";
     case "highlights":
       return "highlights";
+    case "kindle":
+      return "kindle";
     case "collection":
       return `collection:${selection.collectionId}`;
     case "author":
@@ -224,6 +230,7 @@ export function parseSidebarSelectionId(id: string): SidebarSelection | null {
   if (id === "all") return { kind: "all" };
   if (id === "synced") return { kind: "synced" };
   if (id === "highlights") return { kind: "highlights" };
+  if (id === "kindle") return { kind: "kindle" };
 
   const colonIdx = id.indexOf(":");
   if (colonIdx === -1) return null;
@@ -259,7 +266,10 @@ export function parseSidebarSelectionId(id: string): SidebarSelection | null {
 export function buildListBooksQuery(
   state: Pick<LibraryState, "selection" | "searchQuery" | "sortBy" | "sortDir">,
 ): Partial<ListBooksQueryEncoded> | null {
-  if (state.selection.kind === "highlights") {
+  if (
+    state.selection.kind === "highlights" ||
+    state.selection.kind === "kindle"
+  ) {
     return null;
   }
 
@@ -361,6 +371,12 @@ export function buildSidebarItems(
       symbolName: "highlighter",
       badge: formatBadge(facets?.highlightsCount),
     },
+    {
+      id: "kindle",
+      parentId: "section:library",
+      label: "Kindle & Sync",
+      symbolName: "gearshape",
+    },
   ];
 
   if (facets && facets.collections.length > 0) {
@@ -442,6 +458,8 @@ export function getSelectionHeading(
       return "Synced to Kindle";
     case "highlights":
       return "Highlights";
+    case "kindle":
+      return "Kindle Sync & Settings";
     case "collection": {
       const found = facets?.collections.find(
         (c) => c.id === selection.collectionId,

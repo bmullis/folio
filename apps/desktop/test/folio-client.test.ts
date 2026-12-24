@@ -2,10 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type {
   Book,
   Collection,
+  DeviceProfile,
   HealthResponse,
+  Highlight,
   ImportBookResponse,
+  ImportClippingsResult,
   LibraryFacets,
   MetadataCandidate,
+  SyncStatus,
 } from "@folio/schema";
 import {
   ApiError,
@@ -481,6 +485,257 @@ describe("FolioClient", () => {
       if (err instanceof SchemaDecodeError) {
         expect(err._tag).toBe("SchemaDecodeError");
         expect(err.endpoint).toBe("/health");
+      }
+    }
+  });
+
+  test("listHighlights serializes query params and decodes Highlight array", async () => {
+    let requestedUrl = "";
+    const highlight: Highlight = {
+      id: 7,
+      bookId: 1,
+      bookTitle: "The Left Hand of Darkness",
+      author: "Ursula K. Le Guin",
+      clippingType: "highlight",
+      location: "120-125",
+      page: "42",
+      addedAt: "2026-01-05T10:00:00.000Z",
+      content: "Light is the left hand of darkness.",
+      fingerprint: "fp-123",
+      createdAt: "2026-01-05T10:05:00.000Z",
+    };
+    const stubFetch: FetchLike = async (input) => {
+      requestedUrl = String(input);
+      return jsonRes([highlight]);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const results = await client.listHighlights({
+      bookId: 1,
+      search: "  left hand  ",
+      limit: 100,
+    });
+
+    const parsed = new URL(requestedUrl);
+    expect(parsed.pathname).toBe("/api/highlights");
+    expect(parsed.searchParams.get("bookId")).toBe("1");
+    expect(parsed.searchParams.get("search")).toBe("left hand");
+    expect(parsed.searchParams.get("limit")).toBe("100");
+    expect(results).toHaveLength(1);
+    expect(results[0]?.content).toBe("Light is the left hand of darkness.");
+  });
+
+  test("importClippings posts device or text source and decodes ImportClippingsResult", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const expected: ImportClippingsResult = {
+      inserted: 3,
+      total: 5,
+      linked: 2,
+    };
+    const stubFetch: FetchLike = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return jsonRes(expected);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const fromDevice = await client.importClippings({ source: "device" });
+    const fromText = await client.importClippings({
+      source: "text",
+      rawText: "Dune\n- Your Highlight...\n\nFear is the mind-killer.\n==========",
+    });
+
+    expect(fromDevice).toEqual(expected);
+    expect(fromText).toEqual(expected);
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4747/api/highlights/import",
+        method: "POST",
+        body: { source: "device" },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/highlights/import",
+        method: "POST",
+        body: {
+          source: "text",
+          rawText:
+            "Dune\n- Your Highlight...\n\nFear is the mind-killer.\n==========",
+        },
+      },
+    ]);
+  });
+
+  test("deleteHighlight sends DELETE /api/highlights/:id and decodes Highlight", async () => {
+    let capturedUrl = "";
+    let capturedMethod = "";
+    const highlight: Highlight = {
+      id: 7,
+      bookId: null,
+      bookTitle: "Unlinked Book",
+      author: null,
+      clippingType: "note",
+      location: "55",
+      page: null,
+      addedAt: null,
+      content: "Remember this chapter.",
+      fingerprint: "fp-456",
+      createdAt: "2026-01-05T10:05:00.000Z",
+    };
+    const stubFetch: FetchLike = async (input, init) => {
+      capturedUrl = String(input);
+      capturedMethod = init?.method ?? "GET";
+      return jsonRes(highlight);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const deleted = await client.deleteHighlight(7);
+
+    expect(capturedUrl).toBe("http://127.0.0.1:4747/api/highlights/7");
+    expect(capturedMethod).toBe("DELETE");
+    expect(deleted.id).toBe(7);
+  });
+
+  test("getDeviceProfile, updateDeviceProfile, and getDeviceStatus use expected endpoints and decode schemas", async () => {
+    const profile: DeviceProfile = {
+      name: "My Kindle",
+      transport: "auto",
+      readerMode: "stock",
+      usbMount: "/Volumes/Kindle",
+      sshHost: "kindle.local",
+      sshPort: 22,
+      sshUser: "root",
+      sshKeyPath: "/Users/example/.ssh/id_ed25519",
+      remoteRoot: "/mnt/us/documents",
+      updatedAt: "2026-01-06T00:00:00.000Z",
+    };
+    const status: SyncStatus = {
+      connected: true,
+      activeTransport: "usb",
+      usbAvailable: true,
+      sshAvailable: false,
+      deviceName: "My Kindle",
+      syncedCount: 4,
+      calibreAvailable: true,
+      message: "Connected via USB",
+    };
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const stubFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({
+        url,
+        method,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (url.endsWith("/api/device/status")) {
+        return jsonRes(status);
+      }
+      return jsonRes(profile);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const gotProfile = await client.getDeviceProfile();
+    const updatedProfile = await client.updateDeviceProfile({
+      name: "My Kindle",
+      transport: "ssh",
+      sshPort: 2222,
+    });
+    const gotStatus = await client.getDeviceStatus();
+
+    expect(gotProfile.name).toBe("My Kindle");
+    expect(updatedProfile.sshPort).toBe(22);
+    expect(gotStatus.activeTransport).toBe("usb");
+    expect(gotStatus.calibreAvailable).toBe(true);
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4747/api/device/profile",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "http://127.0.0.1:4747/api/device/profile",
+        method: "PUT",
+        body: { name: "My Kindle", transport: "ssh", sshPort: 2222 },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/device/status",
+        method: "GET",
+        body: undefined,
+      },
+    ]);
+  });
+
+  test("syncBookToKindle and unsyncBookFromKindle send POST and DELETE to /api/books/:id/sync", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const stubFetch: FetchLike = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      const isDelete = init?.method === "DELETE";
+      return jsonRes(
+        makeBook({
+          syncedToKindle: !isDelete,
+          kindleRemotePath: isDelete ? null : "/documents/left-hand.azw3",
+        }),
+      );
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const synced = await client.syncBookToKindle(1);
+    const syncedWithInput = await client.syncBookToKindle(1, {
+      transport: "usb",
+    });
+    const unsynced = await client.unsyncBookFromKindle(1);
+
+    expect(synced.syncedToKindle).toBe(true);
+    expect(syncedWithInput.syncedToKindle).toBe(true);
+    expect(unsynced.syncedToKindle).toBe(false);
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4747/api/books/1/sync",
+        method: "POST",
+        body: undefined,
+      },
+      {
+        url: "http://127.0.0.1:4747/api/books/1/sync",
+        method: "POST",
+        body: { transport: "usb" },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/books/1/sync",
+        method: "DELETE",
+        body: undefined,
+      },
+    ]);
+  });
+
+  test("syncBookToKindle preserves CalibreMissingError tag on 422 responses", async () => {
+    const stubFetch: FetchLike = async () =>
+      jsonRes(
+        {
+          error: "CalibreMissingError",
+          message:
+            "ebook-convert is required to convert EPUB to AZW3 for stock Kindle.",
+          details: { searchedPaths: ["/Applications/calibre.app/Contents/MacOS/ebook-convert"] },
+        },
+        422,
+      );
+
+    const client = new FolioClient({ fetch: stubFetch });
+    try {
+      await client.syncBookToKindle(1);
+      expect.unreachable("Expected 422 CalibreMissingError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      if (err instanceof ApiError) {
+        expect(err.status).toBe(422);
+        expect(err.errorTag).toBe("CalibreMissingError");
+        expect(err.message).toContain("ebook-convert");
       }
     }
   });
