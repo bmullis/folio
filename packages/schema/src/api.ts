@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import {
+  Book,
   NonNegativeInt,
   PortNumber,
   Rating,
@@ -104,6 +105,19 @@ export const UpdateBookInput = Schema.Struct({
   collectionIds: Schema.optionalWith(Schema.Array(Schema.Int), { exact: true }),
 });
 export type UpdateBookInput = typeof UpdateBookInput.Type;
+
+export const ImportBookInput = Schema.Struct({
+  filePath: NonEmptyTrimmedString,
+  collectionIds: Schema.optionalWith(Schema.Array(Schema.Int), { exact: true }),
+  tags: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
+});
+export type ImportBookInput = typeof ImportBookInput.Type;
+
+export const ImportBookResponse = Schema.Struct({
+  book: Book,
+  deduplicated: Schema.Boolean,
+});
+export type ImportBookResponse = typeof ImportBookResponse.Type;
 
 export const CreateCollectionInput = Schema.Struct({
   name: NonEmptyTrimmedString,

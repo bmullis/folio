@@ -1,5 +1,8 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Layer, Schema } from "effect";
 import {
   Book,
@@ -8,6 +11,8 @@ import {
   LibraryFacets,
 } from "@folio/schema";
 import { makeLibraryRepoFromDatabaseLayer } from "../src/db";
+import { EpubExtractorLive } from "../src/epub";
+import { makeFileStorageLayer } from "../src/file-storage";
 import { makeLibraryServiceLayer } from "../src/library-service";
 import { createRouter, type HttpRouter } from "../src/http-router";
 
@@ -17,20 +22,31 @@ const CollectionsArray = Schema.Array(Collection);
 interface TestContext {
   readonly db: Database;
   readonly router: HttpRouter;
+  readonly tempDir: string;
 }
 
 function makeTestContext(): TestContext {
   const db = new Database(":memory:");
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "folio-collections-api-"),
+  );
   const repoLayer = makeLibraryRepoFromDatabaseLayer(db);
+  const storageLayer = makeFileStorageLayer({
+    booksDir: path.join(tempDir, "books"),
+    coversDir: path.join(tempDir, "covers"),
+  });
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: "/tmp/folio-test",
     version: "0.1.0",
     calibreAvailable: false,
-  }).pipe(Layer.provide(repoLayer));
+  }).pipe(
+    Layer.provide(Layer.mergeAll(repoLayer, storageLayer, EpubExtractorLive)),
+  );
 
   return {
     db,
     router: createRouter(serviceLayer),
+    tempDir,
   };
 }
 
@@ -74,6 +90,7 @@ describe("HTTP daemon Collections & Tags API", () => {
   afterEach(async () => {
     await ctx.router.dispose();
     ctx.db.close();
+    fs.rmSync(ctx.tempDir, { recursive: true, force: true });
   });
 
   test("CRUD lifecycle for Collections: create, list, get, update, delete", async () => {
