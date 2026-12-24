@@ -33,10 +33,13 @@ import {
   ImportClippingsResult,
   ImportFolderResult,
   KindleTransportError,
+  LibraryAuditReport,
   LibraryFacets,
   ListBooksQuery,
   ListHighlightsQuery,
   McpApplyMetadataInput,
+  McpBatchUpdateBooksInput,
+  McpBatchUpdateBooksOutput,
   McpDeleteBookInput,
   McpDeleteHighlightInput,
   McpDeleteHighlightOutput,
@@ -875,6 +878,59 @@ function makeToolDefinitions(): ReadonlyArray<ToolDefinition> {
           return yield* encodeToolSuccess(ReadingProgress, progress);
         }),
     },
+    {
+      spec: {
+        name: "folio_audit_library",
+        description:
+          "Audit the Library in one call, reporting Books missing Covers, descriptions, ISBNs, or Tags, unsynced Books with Reading Status 'reading', and unlinked Kindle Highlights.",
+        inputSchema: toToolObjectSchema(McpEmptyInput),
+        outputSchema: toToolObjectSchema(LibraryAuditReport),
+        annotations: {
+          title: "Audit Library",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          yield* decodeToolArgs(McpEmptyInput, rawArgs);
+          const library = yield* LibraryService;
+          const report = yield* library.auditLibrary();
+          return yield* encodeToolSuccess(LibraryAuditReport, report);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_batch_update_books",
+        description:
+          "Apply metadata, Reading Status, rating, Tags (tags/addTags/removeTags), or Collection updates to up to 100 Books in a single call, returning updated Books and per-Book errors without aborting valid Books.",
+        inputSchema: toToolObjectSchema(McpBatchUpdateBooksInput),
+        outputSchema: toToolObjectSchema(McpBatchUpdateBooksOutput),
+        annotations: {
+          title: "Batch Update Books",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(
+            McpBatchUpdateBooksInput,
+            rawArgs,
+          );
+          const { bookIds, ...rest } = input;
+          const updatePayload: UpdateBookInput = rest;
+          const library = yield* LibraryService;
+          const result = yield* library.batchUpdateBooks(
+            bookIds,
+            updatePayload,
+          );
+          return yield* encodeToolSuccess(McpBatchUpdateBooksOutput, result);
+        }),
+    },
   ];
 }
 
@@ -992,7 +1048,7 @@ export function createFolioMcpServer<E>(
         tools: {},
       },
       instructions:
-        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, ingest local ebooks or folders or Calibre libraries, create/search/update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, update Reading Progress, and sync Books to a Kindle.",
+        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, audit Library hygiene, ingest local ebooks or folders or Calibre libraries, create/search/update/batch-update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, update Reading Progress, and sync Books to a Kindle.",
     },
   );
 

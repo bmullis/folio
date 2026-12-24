@@ -21,7 +21,9 @@ import {
   ImportBookResponse,
   ImportClippingsResult,
   ImportFolderResult,
+  LibraryAuditReport,
   LibraryFacets,
+  McpBatchUpdateBooksOutput,
   McpDeleteHighlightOutput,
   McpListBooksOutput,
   McpListCollectionsOutput,
@@ -323,13 +325,15 @@ function parseToolError(result: unknown): ErrorResponse {
 }
 
 describe("Folio MCP Server", () => {
-  test("listTools advertises all 22 Folio tools with valid object schemas and annotations", async () => {
+  test("listTools advertises all 24 Folio tools with valid object schemas and annotations", async () => {
     const { client } = await createTestHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "folio_apply_metadata",
+      "folio_audit_library",
+      "folio_batch_update_books",
       "folio_create_book",
       "folio_delete_book",
       "folio_delete_highlight",
@@ -369,6 +373,17 @@ describe("Folio MCP Server", () => {
     expect(
       byName.get("folio_apply_metadata")?.annotations?.openWorldHint,
     ).toBe(true);
+    expect(byName.get("folio_audit_library")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get("folio_batch_update_books")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
 
     for (const tool of tools) {
       expect(tool.description).toBeDefined();
@@ -1392,6 +1407,231 @@ describe("Folio MCP Server", () => {
     expect(invalidPercentErr.error).toBe("ValidationError");
   });
 
+  test("folio_audit_library reports missing covers, descriptions, ISBNs, tags, unsynced reading books, and unlinked highlights", async () => {
+    const { client, runtime, tmpDir } = await createTestHarness({
+      usbAvailable: true,
+      calibreAvailable: true,
+    });
+
+    const duneCoverPath = path.join(tmpDir, "dune-cover.jpg");
+    const piranesiCoverPath = path.join(tmpDir, "piranesi-cover.jpg");
+    await fsp.writeFile(duneCoverPath, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+    await fsp.writeFile(
+      piranesiCoverPath,
+      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    );
+
+    // 1. Complete, synced reading book (should not appear in any diagnostic list)
+    const importedSynced = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importBook({
+          kind: "bytes",
+          fileName: "dune.epub",
+          bytes: buildMinimalEpub("Dune", "Frank Herbert"),
+        }),
+      ),
+    );
+    const completeBook = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.updateBook(importedSynced.book.id, {
+          description: "Desert planet politics and ecology.",
+          isbn: "9780441172719",
+          coverPath: duneCoverPath,
+          tags: ["sci-fi"],
+          readingStatus: "reading",
+        }),
+      ),
+    );
+    await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.syncBookToKindle(completeBook.id),
+      ),
+    );
+
+    // 2. Incomplete, unsynced reading book (missing cover, description, isbn, tags + unsynced reading)
+    const incompleteReading = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.createBook({
+          title: "Neuromancer",
+          authors: ["William Gibson"],
+          readingStatus: "reading",
+        }),
+      ),
+    );
+
+    // 3. Partially complete unread book (has cover, isbn, tags; blank description; unread)
+    const partialUnread = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.createBook({
+          title: "Piranesi",
+          authors: ["Susanna Clarke"],
+          description: "   ",
+          isbn: "9781635575637",
+          coverPath: piranesiCoverPath,
+          tags: ["fantasy"],
+          readingStatus: "unread",
+        }),
+      ),
+    );
+
+    // Seed 1 linked highlight (Dune) and 2 unlinked highlights
+    const clippings = [
+      "Dune (Frank Herbert)",
+      "- Your Highlight on Location 100-104 | Added on Monday, January 1, 2024 10:00:00 AM",
+      "",
+      "I must not fear.",
+      "==========",
+      "Unknown Essay A (Mystery Author)",
+      "- Your Highlight on Location 10-12 | Added on Tuesday, January 2, 2024 11:00:00 AM",
+      "",
+      "First unlinked quote.",
+      "==========",
+      "Unknown Essay B (Another Author)",
+      "- Your Highlight on Location 20-25 | Added on Wednesday, January 3, 2024 12:00:00 AM",
+      "",
+      "Second unlinked quote.",
+      "==========",
+    ].join("\n");
+
+    await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importClippings({ source: "text", rawText: clippings }),
+      ),
+    );
+
+    const allHighlights = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) => svc.listHighlights()),
+    );
+    const expectedUnlinkedIds = allHighlights
+      .filter((h) => h.bookId === null)
+      .map((h) => h.id)
+      .sort((a, b) => a - b);
+    expect(expectedUnlinkedIds).toHaveLength(2);
+
+    const report = parseToolJson(
+      await client.callTool({
+        name: "folio_audit_library",
+        arguments: {},
+      }),
+      LibraryAuditReport,
+    );
+
+    expect(report.totalBooks).toBe(3);
+    expect(report.totalHighlights).toBe(3);
+    expect(report.missingCover.map((b) => b.id)).toEqual([
+      incompleteReading.id,
+    ]);
+    expect(report.missingDescription.map((b) => b.id)).toEqual([
+      incompleteReading.id,
+      partialUnread.id,
+    ]);
+    expect(report.missingIsbn.map((b) => b.id)).toEqual([incompleteReading.id]);
+    expect(report.missingTags.map((b) => b.id)).toEqual([incompleteReading.id]);
+    expect(report.unsyncedReadingBooks).toEqual([
+      {
+        id: incompleteReading.id,
+        title: "Neuromancer",
+        authors: ["William Gibson"],
+        readingStatus: "reading",
+      },
+    ]);
+    expect(report.unlinkedHighlightsCount).toBe(2);
+    expect(report.unlinkedHighlightIds).toEqual(expectedUnlinkedIds);
+  });
+
+  test("folio_batch_update_books updates multiple Books, handles partial failures, deduplicates IDs, and enforces bounds", async () => {
+    const { client, runtime } = await createTestHarness();
+
+    const bookA = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.createBook({
+          title: "Book Alpha",
+          authors: ["Author A"],
+          readingStatus: "unread",
+          tags: ["inbox"],
+        }),
+      ),
+    );
+    const bookB = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.createBook({
+          title: "Book Beta",
+          authors: ["Author B"],
+          readingStatus: "unread",
+          tags: ["inbox", "sci-fi"],
+        }),
+      ),
+    );
+    const collection = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.createCollection({ name: "Curated Batch", symbolName: "star" }),
+      ),
+    );
+
+    // Partial failure + duplicate IDs: valid books are still updated, missing ID is reported in errors
+    const result = parseToolJson(
+      await client.callTool({
+        name: "folio_batch_update_books",
+        arguments: {
+          bookIds: [bookA.id, 99999, bookB.id, bookA.id],
+          readingStatus: "reading",
+          addTags: ["triaged"],
+          removeTags: ["inbox"],
+          collectionIds: [collection.id],
+        },
+      }),
+      McpBatchUpdateBooksOutput,
+    );
+
+    expect(result.updated).toBe(2);
+    expect(result.failed).toBe(1);
+    expect(result.books.map((b) => b.id)).toEqual([bookA.id, bookB.id]);
+    expect(result.books[0]?.readingStatus).toBe("reading");
+    expect(result.books[0]?.tags).toEqual(["triaged"]);
+    expect(result.books[0]?.collectionIds).toEqual([collection.id]);
+    expect(result.books[1]?.readingStatus).toBe("reading");
+    expect(result.books[1]?.tags).toEqual(["sci-fi", "triaged"]);
+    expect(result.books[1]?.collectionIds).toEqual([collection.id]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]?.bookId).toBe(99999);
+    expect(result.errors[0]?.error).toBe("BookNotFoundError");
+
+    // Verify persistence via folio_get_book
+    const fetchedA = parseToolJson(
+      await client.callTool({
+        name: "folio_get_book",
+        arguments: { bookId: bookA.id },
+      }),
+      Book,
+    );
+    expect(fetchedA.readingStatus).toBe("reading");
+    expect(fetchedA.tags).toEqual(["triaged"]);
+
+    // Reject empty bookIds
+    const emptyErr = parseToolError(
+      await client.callTool({
+        name: "folio_batch_update_books",
+        arguments: {
+          bookIds: [],
+          readingStatus: "finished",
+        },
+      }),
+    );
+    expect(emptyErr.error).toBe("ValidationError");
+
+    // Reject > 100 bookIds
+    const overLimitErr = parseToolError(
+      await client.callTool({
+        name: "folio_batch_update_books",
+        arguments: {
+          bookIds: Array.from({ length: 101 }, (_, i) => i + 1),
+          readingStatus: "finished",
+        },
+      }),
+    );
+    expect(overLimitErr.error).toBe("ValidationError");
+  });
+
   test("stdio entrypoint src/mcp.ts serves MCP over stdio without polluting stdout", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "folio-mcp-stdio-"));
     const daemonDir = path.resolve(import.meta.dir, "..");
@@ -1420,7 +1660,7 @@ describe("Folio MCP Server", () => {
     await client.connect(transport);
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(24);
 
     const facets = parseToolJson(
       await client.callTool({

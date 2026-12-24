@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Either, JSONSchema, Schema } from "effect";
 import {
   ApplyMetadataInput,
+  AuditBookSummary,
+  BatchUpdateBookError,
   Book,
   BookFormat,
   BookNotFoundError,
@@ -33,10 +35,13 @@ import {
   ImportFolderFileOutcome,
   ImportFolderResult,
   KindleTransportError,
+  LibraryAuditReport,
   LibraryFacets,
   ListBooksQuery,
   ListHighlightsQuery,
   McpApplyMetadataInput,
+  McpBatchUpdateBooksInput,
+  McpBatchUpdateBooksOutput,
   McpDeleteBookInput,
   McpDeleteHighlightInput,
   McpDeleteHighlightOutput,
@@ -837,6 +842,116 @@ describe("@folio/schema MCP tool contracts", () => {
     ).toBe(true);
   });
 
+  test("validates LibraryAuditReport and McpBatchUpdateBooks schemas", () => {
+    const summary = Schema.decodeUnknownSync(AuditBookSummary)({
+      id: 1,
+      title: "Dune",
+      authors: ["Frank Herbert"],
+      readingStatus: "reading",
+    });
+    expect(Schema.encodeSync(AuditBookSummary)(summary)).toEqual(summary);
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(AuditBookSummary)({
+          id: 0,
+          title: "Dune",
+          authors: [],
+          readingStatus: "reading",
+        }),
+      ),
+    ).toBe(true);
+
+    const report = Schema.decodeUnknownSync(LibraryAuditReport)({
+      totalBooks: 3,
+      totalHighlights: 2,
+      missingCover: [summary],
+      missingDescription: [summary],
+      missingIsbn: [],
+      missingTags: [summary],
+      unsyncedReadingBooks: [summary],
+      unlinkedHighlightsCount: 1,
+      unlinkedHighlightIds: [7],
+    });
+    expect(Schema.encodeSync(LibraryAuditReport)(report)).toEqual(report);
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(LibraryAuditReport)({
+          ...report,
+          unlinkedHighlightIds: [0],
+        }),
+      ),
+    ).toBe(true);
+
+    const batchInput = Schema.decodeUnknownSync(McpBatchUpdateBooksInput)({
+      bookIds: [1, 2, 3],
+      readingStatus: "finished",
+      addTags: ["reviewed"],
+      collectionIds: [4],
+    });
+    expect(batchInput.bookIds).toEqual([1, 2, 3]);
+    expect(batchInput.readingStatus).toBe("finished");
+    expect(batchInput.addTags).toEqual(["reviewed"]);
+
+    // Reject empty bookIds
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpBatchUpdateBooksInput)({
+          bookIds: [],
+          readingStatus: "finished",
+        }),
+      ),
+    ).toBe(true);
+
+    // Accept exactly 100 bookIds
+    const hundredIds = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(
+      Schema.decodeUnknownSync(McpBatchUpdateBooksInput)({
+        bookIds: hundredIds,
+        addTags: ["bulk"],
+      }).bookIds,
+    ).toHaveLength(100);
+
+    // Reject 101 bookIds
+    const hundredOneIds = Array.from({ length: 101 }, (_, i) => i + 1);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpBatchUpdateBooksInput)({
+          bookIds: hundredOneIds,
+          addTags: ["bulk"],
+        }),
+      ),
+    ).toBe(true);
+
+    // Reject non-positive bookId
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpBatchUpdateBooksInput)({
+          bookIds: [1, 0],
+          addTags: ["bulk"],
+        }),
+      ),
+    ).toBe(true);
+
+    const batchErr = Schema.decodeUnknownSync(BatchUpdateBookError)({
+      bookId: 99,
+      error: "BookNotFoundError",
+      message: "Book 99 not found",
+    });
+    expect(Schema.encodeSync(BatchUpdateBookError)(batchErr)).toEqual(batchErr);
+
+    const batchOut = Schema.decodeUnknownSync(McpBatchUpdateBooksOutput)({
+      updated: 0,
+      failed: 1,
+      books: [],
+      errors: [batchErr],
+    });
+    expect(Schema.encodeSync(McpBatchUpdateBooksOutput)(batchOut)).toEqual(
+      batchOut,
+    );
+  });
+
   test("generates JSON Schema objects for all MCP tool inputs and outputs", () => {
     const schemas: ReadonlyArray<Schema.Schema.Any> = [
       McpEmptyInput,
@@ -857,7 +972,10 @@ describe("@folio/schema MCP tool contracts", () => {
       McpDeleteHighlightInput,
       UpdateDeviceProfileInput,
       McpUpdateReadingProgressInput,
+      McpBatchUpdateBooksInput,
       LibraryFacets,
+      LibraryAuditReport,
+      McpBatchUpdateBooksOutput,
       McpListBooksOutput,
       Book,
       ImportBookResponse,

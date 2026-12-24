@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Full LibraryService MCP tool parity
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `@folio/schema` defines `LibraryAuditReport`, `McpBatchUpdateBooksInput` (`bookIds` 1–100 + update fields), and `McpBatchUpdateBooksOutput` (`updated`, `failed`, `books`, `errors`)
-- [ ] `LibraryService.auditLibrary` computes books missing covers, missing descriptions, missing ISBNs, missing tags, unlinked highlights count/ids, and unsynced `reading` books
-- [ ] `LibraryService.batchUpdateBooks` applies updates across up to 100 Books, collecting per-Book failures (e.g. missing Book ID) without aborting valid Books
-- [ ] `mcp-server.ts` exposes `folio_audit_library` and `folio_batch_update_books` with accurate annotations, `outputSchema`, and `structuredContent`, verified via `InMemoryTransport` tests
+- [x] `@folio/schema` defines `LibraryAuditReport`, `McpBatchUpdateBooksInput` (`bookIds` 1–100 + update fields), and `McpBatchUpdateBooksOutput` (`updated`, `failed`, `books`, `errors`)
+- [x] `LibraryService.auditLibrary` computes books missing covers, missing descriptions, missing ISBNs, missing tags, unlinked highlights count/ids, and unsynced `reading` books
+- [x] `LibraryService.batchUpdateBooks` applies updates across up to 100 Books, collecting per-Book failures (e.g. missing Book ID) without aborting valid Books
+- [x] `mcp-server.ts` exposes `folio_audit_library` and `folio_batch_update_books` with accurate annotations, `outputSchema`, and `structuredContent`, verified via `InMemoryTransport` tests

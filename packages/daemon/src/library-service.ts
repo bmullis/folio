@@ -7,6 +7,8 @@ import {
   StorageError,
   ValidationError,
   type ApplyMetadataInput,
+  type AuditBookSummary,
+  type BatchUpdateBookError,
   type Book,
   type BookFormat,
   type BookNotFoundError,
@@ -29,9 +31,11 @@ import {
   type ImportFolderFileOutcome,
   type ImportFolderResult,
   type KindleTransportError,
+  type LibraryAuditReport,
   type LibraryFacets,
   type ListBooksQuery,
   type ListHighlightsQuery,
+  type McpBatchUpdateBooksOutput,
   type MetadataCandidate,
   type MetadataFetchError,
   type MetadataSearchQuery,
@@ -184,6 +188,11 @@ export interface LibraryServiceShape {
     CollectionNotFoundError | BookNotFoundError | DatabaseError
   >;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
+  readonly auditLibrary: () => Effect.Effect<LibraryAuditReport, DatabaseError>;
+  readonly batchUpdateBooks: (
+    bookIds: ReadonlyArray<number>,
+    input: UpdateBookInput,
+  ) => Effect.Effect<McpBatchUpdateBooksOutput, ValidationError>;
   readonly getHealth: () => Effect.Effect<HealthResponse, DatabaseError>;
   readonly getDeviceProfile: () => Effect.Effect<DeviceProfile, DatabaseError>;
   readonly updateDeviceProfile: (
@@ -1194,6 +1203,106 @@ export function makeLibraryServiceLayer(
           return { inserted, total, linked };
         });
 
+      const auditLibrary = (): Effect.Effect<
+        LibraryAuditReport,
+        DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const [allBooks, totalHighlights, unlinkedHighlightIds] =
+            yield* Effect.all([
+              loadAllBooksForMatching(),
+              repo.countHighlights(),
+              repo.listUnlinkedHighlightIds(),
+            ]);
+
+          const sortedBooks = [...allBooks].sort((a, b) => a.id - b.id);
+          const missingCover: AuditBookSummary[] = [];
+          const missingDescription: AuditBookSummary[] = [];
+          const missingIsbn: AuditBookSummary[] = [];
+          const missingTags: AuditBookSummary[] = [];
+          const unsyncedReadingBooks: AuditBookSummary[] = [];
+
+          for (const book of sortedBooks) {
+            const summary: AuditBookSummary = {
+              id: book.id,
+              title: book.title,
+              authors: book.authors,
+              readingStatus: book.readingStatus,
+            };
+
+            if (!book.hasCover) {
+              missingCover.push(summary);
+            }
+            if (
+              book.description === null ||
+              book.description.trim().length === 0
+            ) {
+              missingDescription.push(summary);
+            }
+            if (book.isbn === null || book.isbn.trim().length === 0) {
+              missingIsbn.push(summary);
+            }
+            if (book.tags.length === 0) {
+              missingTags.push(summary);
+            }
+            if (book.readingStatus === "reading" && !book.syncedToKindle) {
+              unsyncedReadingBooks.push(summary);
+            }
+          }
+
+          return {
+            totalBooks: sortedBooks.length,
+            totalHighlights,
+            missingCover,
+            missingDescription,
+            missingIsbn,
+            missingTags,
+            unsyncedReadingBooks,
+            unlinkedHighlightsCount: unlinkedHighlightIds.length,
+            unlinkedHighlightIds,
+          };
+        });
+
+      const batchUpdateBooks = (
+        bookIds: ReadonlyArray<number>,
+        input: UpdateBookInput,
+      ): Effect.Effect<McpBatchUpdateBooksOutput, ValidationError> =>
+        Effect.gen(function* () {
+          if (bookIds.length === 0 || bookIds.length > 100) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message:
+                  "bookIds must contain between 1 and 100 Book IDs",
+                field: "bookIds",
+              }),
+            );
+          }
+
+          const uniqueBookIds = Array.from(new Set(bookIds));
+          const books: Book[] = [];
+          const errors: BatchUpdateBookError[] = [];
+
+          for (const bookId of uniqueBookIds) {
+            const outcome = yield* Effect.either(repo.updateBook(bookId, input));
+            if (Either.isRight(outcome)) {
+              books.push(outcome.right);
+            } else {
+              errors.push({
+                bookId,
+                error: outcome.left._tag,
+                message: outcome.left.message,
+              });
+            }
+          }
+
+          return {
+            updated: books.length,
+            failed: errors.length,
+            books,
+            errors,
+          };
+        });
+
       return {
         listBooks: (query) => repo.listBooks(query),
         getBook: (id) => repo.getBook(id),
@@ -1221,6 +1330,8 @@ export function makeLibraryServiceLayer(
         setCollectionBooks: (collectionId, bookIds) =>
           repo.setCollectionBooks(collectionId, bookIds),
         getFacets: () => repo.getFacets(),
+        auditLibrary,
+        batchUpdateBooks,
         getHealth: () =>
           Effect.all([repo.countBooks(), calibreConverter.isAvailable()]).pipe(
             Effect.map(
