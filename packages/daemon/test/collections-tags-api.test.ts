@@ -14,6 +14,7 @@ import { makeLibraryRepoFromDatabaseLayer } from "../src/db";
 import { EpubExtractorLive } from "../src/epub";
 import { makeFileStorageLayer } from "../src/file-storage";
 import { makeLibraryServiceLayer } from "../src/library-service";
+import { MetadataFetcherLive } from "../src/metadata-fetch";
 import { createRouter, type HttpRouter } from "../src/http-router";
 
 const BooksArray = Schema.Array(Book);
@@ -40,7 +41,14 @@ function makeTestContext(): TestContext {
     version: "0.1.0",
     calibreAvailable: false,
   }).pipe(
-    Layer.provide(Layer.mergeAll(repoLayer, storageLayer, EpubExtractorLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        repoLayer,
+        storageLayer,
+        EpubExtractorLive,
+        MetadataFetcherLive,
+      ),
+    ),
   );
 
   return {

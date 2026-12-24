@@ -49,6 +49,7 @@ export interface FileStorageShape {
   readonly readCover: (
     coverPath: string,
   ) => Effect.Effect<CoverData | null, StorageError>;
+  readonly deleteCover: (coverPath: string) => Effect.Effect<void, StorageError>;
   readonly deleteBookFiles: (
     bookId: number,
     coverPath?: string | null,
@@ -242,6 +243,42 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
     );
   };
 
+  const deleteCover = (
+    coverPath: string,
+  ): Effect.Effect<void, StorageError> =>
+    Effect.gen(function* () {
+      if (coverPath.length === 0) {
+        return;
+      }
+      const resolvedCoversDir = path.resolve(config.coversDir);
+      const resolvedTarget = path.resolve(resolvedCoversDir, coverPath);
+      if (!isInsideDirectory(resolvedCoversDir, resolvedTarget)) {
+        return;
+      }
+
+      const safeToDelete = yield* Effect.tryPromise({
+        try: async () => {
+          const realCoversDir = await fs.realpath(resolvedCoversDir);
+          const realParent = await fs.realpath(path.dirname(resolvedTarget));
+          return isSameOrInsideDirectory(realCoversDir, realParent);
+        },
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.catchAll((cause) => {
+          if (isEnoent(cause)) {
+            return Effect.succeed(false);
+          }
+          return Effect.fail(toStorageError(coverPath, cause));
+        }),
+      );
+
+      if (safeToDelete) {
+        yield* tryFs(resolvedTarget, () =>
+          fs.rm(resolvedTarget, { force: true }),
+        );
+      }
+    });
+
   const deleteBookFiles = (
     bookId: number,
     coverPath?: string | null,
@@ -252,33 +289,7 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
         fs.rm(bookDir, { recursive: true, force: true }),
       );
       if (coverPath !== undefined && coverPath !== null && coverPath.length > 0) {
-        const resolvedCoversDir = path.resolve(config.coversDir);
-        const resolvedTarget = path.resolve(resolvedCoversDir, coverPath);
-        if (!isInsideDirectory(resolvedCoversDir, resolvedTarget)) {
-          return;
-        }
-
-        const safeToDelete = yield* Effect.tryPromise({
-          try: async () => {
-            const realCoversDir = await fs.realpath(resolvedCoversDir);
-            const realParent = await fs.realpath(path.dirname(resolvedTarget));
-            return isSameOrInsideDirectory(realCoversDir, realParent);
-          },
-          catch: (cause) => cause,
-        }).pipe(
-          Effect.catchAll((cause) => {
-            if (isEnoent(cause)) {
-              return Effect.succeed(false);
-            }
-            return Effect.fail(toStorageError(coverPath, cause));
-          }),
-        );
-
-        if (safeToDelete) {
-          yield* tryFs(resolvedTarget, () =>
-            fs.rm(resolvedTarget, { force: true }),
-          );
-        }
+        yield* deleteCover(coverPath);
       }
     });
 
@@ -289,6 +300,7 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
     storeBookFormat,
     storeCover,
     readCover,
+    deleteCover,
     deleteBookFiles,
   };
 }

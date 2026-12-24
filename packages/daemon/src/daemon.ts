@@ -10,6 +10,7 @@ import { EpubExtractorLive } from "./epub";
 import { makeFileStorageLayer } from "./file-storage";
 import { createRouter, type HttpRouter } from "./http-router";
 import { makeLibraryServiceLayer } from "./library-service";
+import { MetadataFetcherLive } from "./metadata-fetch";
 
 export interface RunningDaemon {
   readonly server: ReturnType<typeof Bun.serve>;
@@ -35,7 +36,14 @@ export function startDaemon(
     version: packageJson.version,
     calibreAvailable,
   }).pipe(
-    Layer.provide(Layer.mergeAll(repoLayer, storageLayer, EpubExtractorLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        repoLayer,
+        storageLayer,
+        EpubExtractorLive,
+        MetadataFetcherLive,
+      ),
+    ),
   );
 
   const router = createRouter(serviceLayer);

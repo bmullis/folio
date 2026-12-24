@@ -19,6 +19,7 @@ import {
   LibraryService,
   makeLibraryServiceLayer,
 } from "../src/library-service";
+import { MetadataFetcherLive } from "../src/metadata-fetch";
 
 // Minimal 1x1 transparent PNG
 const TINY_PNG = new Uint8Array([
@@ -132,7 +133,14 @@ function makeTestContext(): IngestionTestContext {
     version: "0.1.0",
     calibreAvailable: false,
   }).pipe(
-    Layer.provide(Layer.mergeAll(repoLayer, storageLayer, EpubExtractorLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        repoLayer,
+        storageLayer,
+        EpubExtractorLive,
+        MetadataFetcherLive,
+      ),
+    ),
   );
 
   return {
@@ -567,7 +575,12 @@ describe("Managed ebook ingestion, Cover serving & cleanup", () => {
         calibreAvailable: false,
       }).pipe(
         Layer.provide(
-          Layer.mergeAll(repoLayer, failingCoverStorageLayer, EpubExtractorLive),
+          Layer.mergeAll(
+            repoLayer,
+            failingCoverStorageLayer,
+            EpubExtractorLive,
+            MetadataFetcherLive,
+          ),
         ),
       );
 
