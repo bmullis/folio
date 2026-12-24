@@ -23,12 +23,15 @@ import {
   type ListHighlightsQuery,
   NonNegativeInt,
   PortNumber,
+  ProgressPercent,
   Rating,
   ReaderMode,
+  ReadingProgress,
   ReadingStatus,
   TransportPreference,
   UpdateBookInput,
   UpdateCollectionInput,
+  type UpdateReadingProgressInput,
   ValidationError,
 } from "@folio/schema";
 
@@ -75,6 +78,19 @@ const BookCollectionRowSchema = Schema.Struct({
 const DeviceSyncRowSchema = Schema.Struct({
   book_id: Schema.Int,
   remote_path: Schema.String,
+});
+
+const ReadingProgressRowSchema = Schema.Struct({
+  book_id: Schema.Int,
+  format: Schema.NonEmptyString,
+  locator: Schema.NonEmptyString,
+  percent: ProgressPercent,
+  updated_at: Schema.String,
+});
+
+const BookStatusRowSchema = Schema.Struct({
+  id: Schema.Int,
+  reading_status: ReadingStatus,
 });
 
 const FullDeviceSyncRowSchema = Schema.Struct({
@@ -264,6 +280,14 @@ const MIGRATIONS_SQL = `
     ssh_user TEXT NOT NULL DEFAULT 'root',
     ssh_key_path TEXT,
     remote_root TEXT NOT NULL DEFAULT '/mnt/us',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS reading_progress (
+    book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    format TEXT NOT NULL,
+    locator TEXT NOT NULL,
+    percent REAL NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -459,6 +483,13 @@ export interface LibraryRepoShape {
   readonly deleteHighlight: (
     id: number,
   ) => Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError>;
+  readonly getReadingProgress: (
+    bookId: number,
+  ) => Effect.Effect<ReadingProgress | null, BookNotFoundError | DatabaseError>;
+  readonly upsertReadingProgress: (
+    bookId: number,
+    input: UpdateReadingProgressInput,
+  ) => Effect.Effect<ReadingProgress, BookNotFoundError | DatabaseError>;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
 }
 
@@ -734,6 +765,35 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
         syncByBook.set(s.book_id, s.remote_path);
       }
 
+      const rawProgressRows = yield* tryDb("hydrateBooks.selectProgress", () =>
+        db
+          .query(
+            `SELECT book_id, format, locator, percent, updated_at FROM reading_progress WHERE book_id IN (${placeholders})`,
+          )
+          .all(...ids),
+      );
+      const progressRows = yield* decodeUnknown(
+        Schema.Array(ReadingProgressRowSchema),
+        rawProgressRows,
+        "hydrateBooks.decodeProgress",
+      );
+
+      const progressByBook = new Map<number, ReadingProgress>();
+      for (const p of progressRows) {
+        const decodedProgress = yield* decodeUnknown(
+          ReadingProgress,
+          {
+            bookId: p.book_id,
+            format: p.format,
+            locator: p.locator,
+            percent: p.percent,
+            updatedAt: p.updated_at,
+          },
+          "hydrateBooks.decodeProgressEntity",
+        );
+        progressByBook.set(p.book_id, decodedProgress);
+      }
+
       const books: Book[] = [];
       for (const r of bookRows) {
         const authors = yield* decodeUnknown(
@@ -765,6 +825,7 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
           formats: formatsByBook.get(r.id) ?? [],
           syncedToKindle: remotePath !== null,
           kindleRemotePath: remotePath,
+          readingProgress: progressByBook.get(r.id) ?? null,
           createdAt: r.created_at,
           updatedAt: r.updated_at,
         };
@@ -2053,6 +2114,118 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       }),
     );
 
+  const getReadingProgress = (
+    bookId: number,
+  ): Effect.Effect<ReadingProgress | null, BookNotFoundError | DatabaseError> =>
+    Effect.gen(function* () {
+      const bookExists = yield* tryDb("getReadingProgress.checkBook", () =>
+        db.query("SELECT id FROM books WHERE id = ?").get(bookId),
+      );
+      if (bookExists === null || bookExists === undefined) {
+        return yield* Effect.fail(
+          new BookNotFoundError({
+            bookId,
+            message: `Book ${bookId} not found`,
+          }),
+        );
+      }
+
+      const raw = yield* tryDb("getReadingProgress.select", () =>
+        db
+          .query(
+            "SELECT book_id, format, locator, percent, updated_at FROM reading_progress WHERE book_id = ?",
+          )
+          .get(bookId),
+      );
+      if (raw === null || raw === undefined) {
+        return null;
+      }
+
+      const row = yield* decodeUnknown(
+        ReadingProgressRowSchema,
+        raw,
+        "getReadingProgress.decodeRow",
+      );
+      return yield* decodeUnknown(
+        ReadingProgress,
+        {
+          bookId: row.book_id,
+          format: row.format,
+          locator: row.locator,
+          percent: row.percent,
+          updatedAt: row.updated_at,
+        },
+        "getReadingProgress.decodeEntity",
+      );
+    });
+
+  const upsertReadingProgress = (
+    bookId: number,
+    input: UpdateReadingProgressInput,
+  ): Effect.Effect<ReadingProgress, BookNotFoundError | DatabaseError> =>
+    withTransaction(
+      "upsertReadingProgress",
+      Effect.gen(function* () {
+        const rawBook = yield* tryDb("upsertReadingProgress.selectBook", () =>
+          db
+            .query("SELECT id, reading_status FROM books WHERE id = ?")
+            .get(bookId),
+        );
+        if (rawBook === null || rawBook === undefined) {
+          return yield* Effect.fail(
+            new BookNotFoundError({
+              bookId,
+              message: `Book ${bookId} not found`,
+            }),
+          );
+        }
+
+        const bookRow = yield* decodeUnknown(
+          BookStatusRowSchema,
+          rawBook,
+          "upsertReadingProgress.decodeBook",
+        );
+
+        const now = new Date().toISOString();
+        const normalizedFormat = input.format.trim().toLowerCase();
+        const normalizedLocator = input.locator.trim();
+
+        yield* tryDb("upsertReadingProgress.upsert", () => {
+          db.run(
+            `INSERT INTO reading_progress (book_id, format, locator, percent, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(book_id) DO UPDATE SET
+               format = excluded.format,
+               locator = excluded.locator,
+               percent = excluded.percent,
+               updated_at = excluded.updated_at`,
+            [bookId, normalizedFormat, normalizedLocator, input.percent, now],
+          );
+        });
+
+        if (bookRow.reading_status === "unread") {
+          yield* tryDb("upsertReadingProgress.autoTransition", () => {
+            db.run(
+              "UPDATE books SET reading_status = 'reading', updated_at = ? WHERE id = ?",
+              [now, bookId],
+            );
+          });
+        }
+
+        return yield* decodeUnknown(
+          ReadingProgress,
+          {
+            bookId,
+            format: normalizedFormat,
+            locator: normalizedLocator,
+            percent: input.percent,
+            updatedAt: now,
+          },
+          "upsertReadingProgress.decodeEntity",
+        );
+      }),
+    );
+
   const runMigrations = (): Effect.Effect<void, DatabaseError> =>
     tryDb("runMigrations", () => {
       applyPragmasAndMigrations(db);
@@ -2084,6 +2257,8 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     upsertHighlights,
     listHighlights,
     deleteHighlight,
+    getReadingProgress,
+    upsertReadingProgress,
     getFacets,
   };
 }

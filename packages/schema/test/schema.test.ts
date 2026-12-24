@@ -19,6 +19,9 @@ import {
   DatabaseError,
   DeviceProfile,
   DeviceSync,
+  EpubManifest,
+  EpubSpineItem,
+  EpubTocItem,
   ErrorResponse,
   FolioError,
   HealthResponse,
@@ -43,6 +46,7 @@ import {
   MetadataFetchError,
   MetadataSearchQuery,
   ReaderMode,
+  ReadingProgress,
   ReadingStatus,
   StorageError,
   SyncBookInput,
@@ -51,6 +55,7 @@ import {
   UpdateBookInput,
   UpdateCollectionInput,
   UpdateDeviceProfileInput,
+  UpdateReadingProgressInput,
   ValidationError,
 } from "../src/index";
 
@@ -304,6 +309,112 @@ describe("@folio/schema domain entities", () => {
     expect(
       Either.isLeft(Schema.decodeUnknownEither(ReaderMode)("other")),
     ).toBe(true);
+  });
+
+  test("round-trips ReadingProgress, UpdateReadingProgressInput, and EpubManifest", () => {
+    const progress = Schema.decodeUnknownSync(ReadingProgress)({
+      bookId: 42,
+      format: "epub",
+      locator: "OEBPS/ch2.xhtml#0.42",
+      percent: 37.5,
+      updatedAt: "2026-01-05T10:00:00.000Z",
+    });
+    expect(Schema.encodeSync(ReadingProgress)(progress)).toEqual(progress);
+
+    const bookWithProgress = Schema.decodeUnknownSync(Book)({
+      id: 42,
+      title: "Dune",
+      sortTitle: "dune",
+      authors: ["Frank Herbert"],
+      series: null,
+      seriesIndex: null,
+      description: null,
+      publisher: null,
+      publishedDate: null,
+      language: null,
+      isbn: null,
+      rating: null,
+      readingStatus: "reading",
+      coverPath: null,
+      hasCover: false,
+      tags: [],
+      collectionIds: [],
+      collectionNames: [],
+      formats: [],
+      syncedToKindle: false,
+      kindleRemotePath: null,
+      readingProgress: progress,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-05T10:00:00.000Z",
+    });
+    expect(bookWithProgress.readingProgress).toEqual(progress);
+    expect(Schema.encodeSync(Book)(bookWithProgress)).toEqual(bookWithProgress);
+
+    const progressInput = Schema.decodeUnknownSync(UpdateReadingProgressInput)({
+      format: "  pdf  ",
+      locator: "  14  ",
+      percent: 100,
+    });
+    expect(progressInput).toEqual({
+      format: "pdf",
+      locator: "14",
+      percent: 100,
+    });
+
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(UpdateReadingProgressInput)({
+          format: "epub",
+          locator: "ch1",
+          percent: -0.1,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(UpdateReadingProgressInput)({
+          format: "epub",
+          locator: "ch1",
+          percent: 100.1,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(UpdateReadingProgressInput)({
+          format: "epub",
+          locator: "ch1",
+          percent: Number.NaN,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(UpdateReadingProgressInput)({
+          format: "epub",
+          locator: "   ",
+          percent: 50,
+        }),
+      ),
+    ).toBe(true);
+
+    const spineItem = Schema.decodeUnknownSync(EpubSpineItem)({
+      id: "ch1",
+      href: "OEBPS/ch1.xhtml",
+      mediaType: "application/xhtml+xml",
+    });
+    const tocItem = Schema.decodeUnknownSync(EpubTocItem)({
+      label: "Chapter 1",
+      href: "OEBPS/ch1.xhtml",
+    });
+    const manifest = Schema.decodeUnknownSync(EpubManifest)({
+      bookId: 42,
+      title: "Dune",
+      opfDir: "OEBPS",
+      spine: [spineItem],
+      toc: [tocItem],
+    });
+    expect(Schema.encodeSync(EpubManifest)(manifest)).toEqual(manifest);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   type CreateBookInput,
   type CreateCollectionInputEncoded,
   type DeviceProfile,
+  type EpubManifest,
   type HealthResponse,
   type Highlight,
   type HighlightNotFoundError,
@@ -31,23 +32,26 @@ import {
   type MetadataCandidate,
   type MetadataFetchError,
   type MetadataSearchQuery,
+  type ReadingProgress,
   type StorageError,
   type SyncBookInput,
   type SyncStatus,
   type UpdateBookInput,
   type UpdateCollectionInput,
   type UpdateDeviceProfileInput,
+  type UpdateReadingProgressInput,
 } from "@folio/schema";
 import { CalibreConverter } from "./calibre-converter";
 import { CalibreImporter } from "./calibre-importer";
 import { matchClippingToBookId, parseMyClippings } from "./clippings";
 import { DEFAULT_DEVICE_PROFILE } from "./config";
 import { LibraryRepo } from "./db";
-import { EpubExtractor } from "./epub";
+import { EpubExtractor, type EpubResourceData } from "./epub";
 import {
   FileStorage,
   normalizeFormatExtension,
   slugifyFilename,
+  type BookFormatFileData,
   type CoverData,
 } from "./file-storage";
 import { KindleTransport } from "./kindle-transport";
@@ -201,6 +205,33 @@ export interface LibraryServiceShape {
   readonly deleteHighlight: (
     id: number,
   ) => Effect.Effect<Highlight, HighlightNotFoundError | DatabaseError>;
+  readonly getReadingProgress: (
+    bookId: number,
+  ) => Effect.Effect<ReadingProgress | null, BookNotFoundError | DatabaseError>;
+  readonly updateReadingProgress: (
+    bookId: number,
+    input: UpdateReadingProgressInput,
+  ) => Effect.Effect<ReadingProgress, BookNotFoundError | DatabaseError>;
+  readonly getBookFormatFile: (
+    bookId: number,
+    format: string,
+  ) => Effect.Effect<
+    BookFormatFileData | null,
+    BookNotFoundError | StorageError | DatabaseError
+  >;
+  readonly getEpubManifest: (
+    bookId: number,
+  ) => Effect.Effect<
+    EpubManifest | null,
+    BookNotFoundError | StorageError | ValidationError | DatabaseError
+  >;
+  readonly getEpubResource: (
+    bookId: number,
+    resourcePath: string,
+  ) => Effect.Effect<
+    EpubResourceData | null,
+    BookNotFoundError | StorageError | ValidationError | DatabaseError
+  >;
 }
 
 export class LibraryService extends Context.Tag(
@@ -270,6 +301,74 @@ export function makeLibraryServiceLayer(
             return null;
           }
           return yield* storage.readCover(book.coverPath);
+        });
+
+      const getBookFormatFile = (
+        bookId: number,
+        format: string,
+      ): Effect.Effect<
+        BookFormatFileData | null,
+        BookNotFoundError | StorageError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const book = yield* repo.getBook(bookId);
+          const normalized = format.trim().toLowerCase();
+          const matched = book.formats.find(
+            (f) => f.format.toLowerCase() === normalized,
+          );
+          if (matched === undefined) {
+            return null;
+          }
+          return yield* storage.readBookFormat(matched.filePath);
+        });
+
+      const getEpubManifest = (
+        bookId: number,
+      ): Effect.Effect<
+        EpubManifest | null,
+        BookNotFoundError | StorageError | ValidationError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const book = yield* repo.getBook(bookId);
+          const epubFormat = book.formats.find(
+            (f) => f.format.toLowerCase() === "epub",
+          );
+          if (epubFormat === undefined) {
+            return null;
+          }
+          const confined = yield* storage.readBookFormat(epubFormat.filePath);
+          if (confined === null) {
+            return null;
+          }
+          return yield* epubExtractor.extractManifest(
+            epubFormat.filePath,
+            book.id,
+          );
+        });
+
+      const getEpubResource = (
+        bookId: number,
+        resourcePath: string,
+      ): Effect.Effect<
+        EpubResourceData | null,
+        BookNotFoundError | StorageError | ValidationError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const book = yield* repo.getBook(bookId);
+          const epubFormat = book.formats.find(
+            (f) => f.format.toLowerCase() === "epub",
+          );
+          if (epubFormat === undefined) {
+            return null;
+          }
+          const confined = yield* storage.readBookFormat(epubFormat.filePath);
+          if (confined === null) {
+            return null;
+          }
+          return yield* epubExtractor.readResource(
+            epubFormat.filePath,
+            resourcePath,
+          );
         });
 
       const searchMetadata = (
@@ -844,6 +943,12 @@ export function makeLibraryServiceLayer(
         importClippings,
         listHighlights: (query) => repo.listHighlights(query),
         deleteHighlight: (id) => repo.deleteHighlight(id),
+        getReadingProgress: (bookId) => repo.getReadingProgress(bookId),
+        updateReadingProgress: (bookId, input) =>
+          repo.upsertReadingProgress(bookId, input),
+        getBookFormatFile,
+        getEpubManifest,
+        getEpubResource,
       };
     }),
   );
