@@ -172,17 +172,18 @@ export function makeLibraryServiceLayer(
             bytes = yield* storage.readFile(input.filePath);
             fileName = path.basename(input.filePath);
           } else {
-            if (input.bytes.byteLength === 0) {
-              return yield* Effect.fail(
-                new ValidationError({
-                  message: "Uploaded file is empty",
-                  field: "file",
-                }),
-              );
-            }
             bytes = input.bytes;
             const baseName = path.basename(input.fileName.trim());
             fileName = baseName.length > 0 ? baseName : "upload.epub";
+          }
+
+          if (bytes.byteLength === 0) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: "Imported file is empty",
+                field: input.kind === "filePath" ? "filePath" : "file",
+              }),
+            );
           }
 
           const sha256 = storage.hashBytes(bytes);

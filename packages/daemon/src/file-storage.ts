@@ -60,6 +60,23 @@ export class FileStorage extends Context.Tag("@folio/daemon/FileStorage")<
   FileStorageShape
 >() {}
 
+function isInsideDirectory(dirPath: string, candidatePath: string): boolean {
+  const resolvedDir = path.resolve(dirPath);
+  const resolvedCandidate = path.resolve(resolvedDir, candidatePath);
+  const rel = path.relative(resolvedDir, resolvedCandidate);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function isSameOrInsideDirectory(
+  dirPath: string,
+  candidatePath: string,
+): boolean {
+  const resolvedDir = path.resolve(dirPath);
+  const resolvedCandidate = path.resolve(resolvedDir, candidatePath);
+  const rel = path.relative(resolvedDir, resolvedCandidate);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 function isEnoent(err: unknown): boolean {
   return (
     typeof err === "object" &&
@@ -194,13 +211,24 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
 
   const readCover = (
     coverPath: string,
-  ): Effect.Effect<CoverData | null, StorageError> =>
-    Effect.tryPromise({
+  ): Effect.Effect<CoverData | null, StorageError> => {
+    const resolvedCoversDir = path.resolve(config.coversDir);
+    const resolvedTarget = path.resolve(resolvedCoversDir, coverPath);
+    if (!isInsideDirectory(resolvedCoversDir, resolvedTarget)) {
+      return Effect.succeed(null);
+    }
+
+    return Effect.tryPromise({
       try: async () => {
-        const buf = await fs.readFile(coverPath);
+        const realCoversDir = await fs.realpath(resolvedCoversDir);
+        const realTarget = await fs.realpath(resolvedTarget);
+        if (!isInsideDirectory(realCoversDir, realTarget)) {
+          return null;
+        }
+        const buf = await fs.readFile(realTarget);
         return {
           bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-          contentType: coverContentType(coverPath),
+          contentType: coverContentType(realTarget),
         };
       },
       catch: (cause) => cause,
@@ -212,6 +240,7 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
         return Effect.fail(toStorageError(coverPath, cause));
       }),
     );
+  };
 
   const deleteBookFiles = (
     bookId: number,
@@ -223,7 +252,33 @@ function makeFileStorage(config: FileStorageConfig): FileStorageShape {
         fs.rm(bookDir, { recursive: true, force: true }),
       );
       if (coverPath !== undefined && coverPath !== null && coverPath.length > 0) {
-        yield* tryFs(coverPath, () => fs.rm(coverPath, { force: true }));
+        const resolvedCoversDir = path.resolve(config.coversDir);
+        const resolvedTarget = path.resolve(resolvedCoversDir, coverPath);
+        if (!isInsideDirectory(resolvedCoversDir, resolvedTarget)) {
+          return;
+        }
+
+        const safeToDelete = yield* Effect.tryPromise({
+          try: async () => {
+            const realCoversDir = await fs.realpath(resolvedCoversDir);
+            const realParent = await fs.realpath(path.dirname(resolvedTarget));
+            return isSameOrInsideDirectory(realCoversDir, realParent);
+          },
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.catchAll((cause) => {
+            if (isEnoent(cause)) {
+              return Effect.succeed(false);
+            }
+            return Effect.fail(toStorageError(coverPath, cause));
+          }),
+        );
+
+        if (safeToDelete) {
+          yield* tryFs(resolvedTarget, () =>
+            fs.rm(resolvedTarget, { force: true }),
+          );
+        }
       }
     });
 

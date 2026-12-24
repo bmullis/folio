@@ -151,9 +151,12 @@ function parseListBooksQuery(
   return decodeInput(ListBooksQuery, raw);
 }
 
-function parseMultipartTags(
+function parseMultipartListField<A, I>(
   entries: ReadonlyArray<FormDataEntryValue>,
-): Effect.Effect<ReadonlyArray<string> | undefined, ValidationError> {
+  field: string,
+  schema: Schema.Schema<ReadonlyArray<A>, ReadonlyArray<I>>,
+  parseToken: (token: string) => unknown,
+): Effect.Effect<ReadonlyArray<A> | undefined, ValidationError> {
   if (entries.length === 0) {
     return Effect.succeed(undefined);
   }
@@ -162,8 +165,8 @@ function parseMultipartTags(
     if (typeof entry !== "string") {
       return Effect.fail(
         new ValidationError({
-          message: "Multipart field 'tags' must be text",
-          field: "tags",
+          message: `Multipart field '${field}' must be text`,
+          field,
         }),
       );
     }
@@ -175,8 +178,8 @@ function parseMultipartTags(
         if (!Array.isArray(parsed)) {
           return Effect.fail(
             new ValidationError({
-              message: "Multipart field 'tags' JSON must be an array",
-              field: "tags",
+              message: `Multipart field '${field}' JSON must be an array`,
+              field,
             }),
           );
         }
@@ -184,67 +187,41 @@ function parseMultipartTags(
       } catch {
         return Effect.fail(
           new ValidationError({
-            message: "Multipart field 'tags' contains invalid JSON",
-            field: "tags",
+            message: `Multipart field '${field}' contains invalid JSON`,
+            field,
           }),
         );
       }
     } else {
       for (const part of trimmed.split(",")) {
         const clean = part.trim();
-        if (clean.length > 0) collected.push(clean);
+        if (clean.length > 0) collected.push(parseToken(clean));
       }
     }
   }
-  return decodeInput(Schema.Array(Schema.String), collected);
+  return decodeInput(schema, collected);
+}
+
+function parseMultipartTags(
+  entries: ReadonlyArray<FormDataEntryValue>,
+): Effect.Effect<ReadonlyArray<string> | undefined, ValidationError> {
+  return parseMultipartListField(
+    entries,
+    "tags",
+    Schema.Array(Schema.String),
+    (token) => token,
+  );
 }
 
 function parseMultipartCollectionIds(
   entries: ReadonlyArray<FormDataEntryValue>,
 ): Effect.Effect<ReadonlyArray<number> | undefined, ValidationError> {
-  if (entries.length === 0) {
-    return Effect.succeed(undefined);
-  }
-  const collected: unknown[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "string") {
-      return Effect.fail(
-        new ValidationError({
-          message: "Multipart field 'collectionIds' must be text",
-          field: "collectionIds",
-        }),
-      );
-    }
-    const trimmed = entry.trim();
-    if (trimmed.length === 0) continue;
-    if (trimmed.startsWith("[")) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (!Array.isArray(parsed)) {
-          return Effect.fail(
-            new ValidationError({
-              message: "Multipart field 'collectionIds' JSON must be an array",
-              field: "collectionIds",
-            }),
-          );
-        }
-        collected.push(...parsed);
-      } catch {
-        return Effect.fail(
-          new ValidationError({
-            message: "Multipart field 'collectionIds' contains invalid JSON",
-            field: "collectionIds",
-          }),
-        );
-      }
-    } else {
-      for (const part of trimmed.split(",")) {
-        const clean = part.trim();
-        if (clean.length > 0) collected.push(parseIntParam(clean));
-      }
-    }
-  }
-  return decodeInput(Schema.Array(Schema.Int), collected);
+  return parseMultipartListField(
+    entries,
+    "collectionIds",
+    Schema.Array(Schema.Int),
+    parseIntParam,
+  );
 }
 
 function parseImportRequest(

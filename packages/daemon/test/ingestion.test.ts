@@ -680,4 +680,121 @@ describe("Managed ebook ingestion, Cover serving & cleanup", () => {
     expect(extracted.fromMissing.title).toBe("Foundation");
     expect(extracted.fromMissing.authors).toEqual(["Isaac Asimov"]);
   });
+
+  test("confines coverPath inside coversDir: refuses to read or delete external or traversal paths", async () => {
+    const externalFile = path.join(ctx.fixturesDir, "external-secret.png");
+    fs.writeFileSync(externalFile, TINY_PNG);
+
+    const epubBytes = buildMinimalEpub({
+      title: "Confined Book",
+      authors: ["Author"],
+    });
+    const sourcePath = path.join(ctx.fixturesDir, "confined.epub");
+    fs.writeFileSync(sourcePath, epubBytes);
+
+    const importWithCoverPath = async (
+      coverPath: string,
+      uniqueSuffix: string,
+    ): Promise<void> => {
+      const uniqueBytes = buildMinimalEpub({
+        title: `Confined ${uniqueSuffix}`,
+        authors: ["Author"],
+      });
+      const uniqueSource = path.join(ctx.fixturesDir, `${uniqueSuffix}.epub`);
+      fs.writeFileSync(uniqueSource, uniqueBytes);
+
+      const importRes = await ctx.router.handle(
+        new Request("http://127.0.0.1:4747/api/books/import", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ filePath: uniqueSource }),
+        }),
+      );
+      expect(importRes.status).toBe(201);
+      const { book } = Schema.decodeUnknownSync(ImportBookResponse)(
+        await importRes.json(),
+      );
+      const managedBookDir = path.join(ctx.booksDir, String(book.id));
+      expect(fs.existsSync(managedBookDir)).toBe(true);
+
+      // Point book.coverPath outside coversDir (via PATCH)
+      const patchRes = await ctx.router.handle(
+        new Request(`http://127.0.0.1:4747/api/books/${book.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ coverPath }),
+        }),
+      );
+      expect(patchRes.status).toBe(200);
+
+      // GET /api/books/:id/cover must return 404 and never serve the external file
+      const coverRes = await ctx.router.handle(
+        new Request(`http://127.0.0.1:4747/api/books/${book.id}/cover`),
+      );
+      expect(coverRes.status).toBe(404);
+
+      // DELETE /api/books/:id must remove managed book dir but NEVER delete external file
+      const deleteRes = await ctx.router.handle(
+        new Request(`http://127.0.0.1:4747/api/books/${book.id}`, {
+          method: "DELETE",
+        }),
+      );
+      expect(deleteRes.status).toBe(200);
+      expect(fs.existsSync(managedBookDir)).toBe(false);
+      expect(fs.existsSync(externalFile)).toBe(true);
+    };
+
+    // Case 1: absolute path outside coversDir
+    await importWithCoverPath(externalFile, "abs-external");
+
+    // Case 2: .. traversal path escaping coversDir
+    const traversalPath = path.join(
+      ctx.coversDir,
+      "..",
+      "fixtures",
+      "external-secret.png",
+    );
+    await importWithCoverPath(traversalPath, "dotdot-traversal");
+
+    // Case 3: symlink inside coversDir pointing outside coversDir
+    fs.mkdirSync(ctx.coversDir, { recursive: true });
+    const symlinkPath = path.join(ctx.coversDir, "evil-link.png");
+    fs.symlinkSync(externalFile, symlinkPath);
+    await importWithCoverPath(symlinkPath, "symlink-escape");
+  });
+
+  test("rejects 0-byte local file import with 400 ValidationError", async () => {
+    const emptyFile = path.join(ctx.fixturesDir, "empty-local.epub");
+    fs.writeFileSync(emptyFile, new Uint8Array());
+
+    const res = await ctx.router.handle(
+      new Request("http://127.0.0.1:4747/api/books/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ filePath: emptyFile }),
+      }),
+    );
+    expect(res.status).toBe(400);
+    const err = Schema.decodeUnknownSync(ErrorResponse)(await res.json());
+    expect(err.error).toBe("ValidationError");
+  });
+
+  test("decodes XML entities in OPF meta content attributes without double-decoding &amp;lt;", async () => {
+    const epubBytes = buildMinimalEpub({
+      title: "A &amp; B &amp;lt;Edition&amp;gt;",
+      authors: ["Jane Doe"],
+      series: "Fire &amp; Blood &amp;lt;1&amp;gt;",
+      seriesIndex: 1,
+    });
+
+    const extracted = await Effect.runPromise(
+      Effect.gen(function* () {
+        const extractor = yield* EpubExtractor;
+        return yield* extractor.extractFromBytes(epubBytes, "entities.epub");
+      }).pipe(Effect.provide(EpubExtractorLive)),
+    );
+
+    expect(extracted.title).toBe("A & B &lt;Edition&gt;");
+    expect(extracted.series).toBe("Fire & Blood &lt;1&gt;");
+  });
 });

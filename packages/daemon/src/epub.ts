@@ -37,11 +37,11 @@ function decodeXmlEntities(input: string): string {
   return input
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -89,7 +89,9 @@ function parseMetaTags(opfXml: string): Map<string, string> {
     const contentMatch = attrs.match(/\bcontent=["']([^"']+)["']/i);
     const name = nameMatch?.[1];
     if (name !== undefined && name.length > 0) {
-      const val = contentMatch?.[1] ?? inner;
+      const contentAttr = contentMatch?.[1];
+      const val =
+        contentAttr !== undefined ? decodeXmlEntities(contentAttr) : inner;
       if (val) meta.set(name.toLowerCase(), val);
     }
   }
