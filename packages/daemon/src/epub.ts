@@ -30,6 +30,138 @@ export interface EpubResourceData {
   readonly contentType: string;
 }
 
+export interface ExtractedXhtmlText {
+  readonly title: string | null;
+  readonly text: string;
+}
+
+const NAMED_HTML_ENTITIES = new Map<string, string>([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["nbsp", " "],
+  ["ensp", " "],
+  ["emsp", " "],
+  ["thinsp", " "],
+  ["mdash", "\u2014"],
+  ["ndash", "\u2013"],
+  ["hellip", "\u2026"],
+  ["lsquo", "\u2018"],
+  ["rsquo", "\u2019"],
+  ["ldquo", "\u201c"],
+  ["rdquo", "\u201d"],
+  ["laquo", "\u00ab"],
+  ["raquo", "\u00bb"],
+  ["copy", "\u00a9"],
+  ["reg", "\u00ae"],
+  ["trade", "\u2122"],
+  ["bull", "\u2022"],
+  ["middot", "\u00b7"],
+  ["times", "\u00d7"],
+  ["divide", "\u00f7"],
+  ["minus", "\u2212"],
+  ["deg", "\u00b0"],
+  ["sect", "\u00a7"],
+  ["para", "\u00b6"],
+  ["dagger", "\u2020"],
+  ["Dagger", "\u2021"],
+]);
+
+function decodeHtmlEntities(input: string): string {
+  return input.replace(
+    /&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z][a-zA-Z0-9]+));/g,
+    (
+      match,
+      hex: string | undefined,
+      dec: string | undefined,
+      named: string | undefined,
+    ) => {
+      if (hex !== undefined) {
+        const cp = Number.parseInt(hex, 16);
+        if (
+          Number.isFinite(cp) &&
+          cp >= 0 &&
+          cp <= 0x10ffff &&
+          (cp < 0xd800 || cp > 0xdfff)
+        ) {
+          return String.fromCodePoint(cp);
+        }
+        return match;
+      }
+      if (dec !== undefined) {
+        const cp = Number.parseInt(dec, 10);
+        if (
+          Number.isFinite(cp) &&
+          cp >= 0 &&
+          cp <= 0x10ffff &&
+          (cp < 0xd800 || cp > 0xdfff)
+        ) {
+          return String.fromCodePoint(cp);
+        }
+        return match;
+      }
+      if (named !== undefined) {
+        const mapped =
+          NAMED_HTML_ENTITIES.get(named) ??
+          NAMED_HTML_ENTITIES.get(named.toLowerCase());
+        if (mapped !== undefined) {
+          return mapped;
+        }
+      }
+      return match;
+    },
+  );
+}
+
+export function extractPlainTextFromXhtml(xhtml: string): ExtractedXhtmlText {
+  const withoutComments = xhtml.replace(/<!--[\s\S]*?-->/g, "");
+
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(withoutComments);
+  const rawTitle = titleMatch?.[1];
+  const cleanedTitle =
+    rawTitle !== undefined
+      ? decodeHtmlEntities(
+          rawTitle
+            .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+            .replace(/<[^>]+>/g, " "),
+        )
+          .replace(/\s+/g, " ")
+          .trim()
+      : "";
+  const title = cleanedTitle.length > 0 ? cleanedTitle : null;
+
+  const body = withoutComments
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<script\b[^>]*\/>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<style\b[^>]*\/>/gi, "")
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, "")
+    .replace(/<\?[\s\S]*?\?>/g, "")
+    .replace(/<!DOCTYPE\b[^>]*>/gi, "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/<br\b[^>]*\/?>/gi, "\n")
+    .replace(/<\/(?:li|tr)\s*>/gi, "\n")
+    .replace(/<\/(?:td|th)\s*>/gi, " ")
+    .replace(/<hr\b[^>]*\/?>/gi, "\n\n")
+    .replace(
+      /<\/(?:p|div|h[1-6]|blockquote|section|article|header|footer|aside|pre|table|ul|ol|dl|dt|dd)\s*>/gi,
+      "\n\n",
+    );
+
+  const stripped = decodeHtmlEntities(body.replace(/<[^>]+>/g, ""));
+
+  const text = stripped
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t\f\v\u00a0]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return { title, text };
+}
+
 export interface EpubExtractorShape {
   readonly extractFromBytes: (
     bytes: Uint8Array,

@@ -36,6 +36,7 @@ import {
   type ListBooksQuery,
   type ListHighlightsQuery,
   type McpBatchUpdateBooksOutput,
+  type McpReadBookChapterOutput,
   type MetadataCandidate,
   type MetadataFetchError,
   type MetadataSearchQuery,
@@ -52,7 +53,12 @@ import { CalibreImporter } from "./calibre-importer";
 import { matchClippingToBookId, parseMyClippings } from "./clippings";
 import { DEFAULT_DEVICE_PROFILE } from "./config";
 import { LibraryRepo } from "./db";
-import { EpubExtractor, type EpubResourceData } from "./epub";
+import {
+  EpubExtractor,
+  extractPlainTextFromXhtml,
+  normalizeEpubResourcePath,
+  type EpubResourceData,
+} from "./epub";
 import {
   FileStorage,
   normalizeFormatExtension,
@@ -90,6 +96,14 @@ export interface ImportFolderServiceInput {
   readonly dryRun?: boolean;
   readonly tags?: ReadonlyArray<string>;
   readonly collectionIds?: ReadonlyArray<number>;
+}
+
+export interface ReadBookChapterInput {
+  readonly bookId: number;
+  readonly chapterIndex?: number;
+  readonly href?: string;
+  readonly offset?: number;
+  readonly maxChars?: number;
 }
 
 export interface LibraryServiceShape {
@@ -255,6 +269,12 @@ export interface LibraryServiceShape {
     resourcePath: string,
   ) => Effect.Effect<
     EpubResourceData | null,
+    BookNotFoundError | StorageError | ValidationError | DatabaseError
+  >;
+  readonly readBookChapter: (
+    input: ReadBookChapterInput,
+  ) => Effect.Effect<
+    McpReadBookChapterOutput,
     BookNotFoundError | StorageError | ValidationError | DatabaseError
   >;
 }
@@ -485,6 +505,162 @@ export function makeLibraryServiceLayer(
             confined.bytes,
             resourcePath,
           );
+        });
+
+      const readBookChapter = (
+        input: ReadBookChapterInput,
+      ): Effect.Effect<
+        McpReadBookChapterOutput,
+        BookNotFoundError | StorageError | ValidationError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const offset = input.offset ?? 0;
+          const maxChars = input.maxChars ?? 12000;
+
+          if (!Number.isInteger(offset) || offset < 0) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Invalid offset: ${offset} (must be a non-negative integer)`,
+                field: "offset",
+              }),
+            );
+          }
+
+          if (!Number.isInteger(maxChars) || maxChars < 500 || maxChars > 50000) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Invalid maxChars: ${maxChars} (must be an integer between 500 and 50000)`,
+                field: "maxChars",
+              }),
+            );
+          }
+
+          const manifest = yield* getEpubManifest(input.bookId);
+          if (manifest === null) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Book ${input.bookId} does not have an EPUB format`,
+                field: "bookId",
+              }),
+            );
+          }
+
+          const totalChapters = manifest.spine.length;
+          if (totalChapters === 0) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Book ${input.bookId} EPUB has no readable chapters in its spine`,
+                field: "bookId",
+              }),
+            );
+          }
+
+          let chapterIndex: number;
+          if (input.href !== undefined) {
+            const hashIdx = input.href.indexOf("#");
+            const rawHrefPath = (
+              hashIdx >= 0 ? input.href.slice(0, hashIdx) : input.href
+            ).trim();
+            if (rawHrefPath.length === 0) {
+              return yield* Effect.fail(
+                new ValidationError({
+                  message: `Invalid chapter href: "${input.href}"`,
+                  field: "href",
+                }),
+              );
+            }
+
+            const normalizedDirect = yield* normalizeEpubResourcePath(rawHrefPath);
+            const candidates = [normalizedDirect];
+            if (manifest.opfDir.length > 0) {
+              const joined = path.posix.join(manifest.opfDir, normalizedDirect);
+              const normalizedJoined = yield* normalizeEpubResourcePath(joined);
+              if (normalizedJoined !== normalizedDirect) {
+                candidates.push(normalizedJoined);
+              }
+            }
+
+            const matchedIndex = manifest.spine.findIndex((item) =>
+              candidates.some(
+                (candidate) =>
+                  item.href === candidate ||
+                  item.href.toLowerCase() === candidate.toLowerCase(),
+              ),
+            );
+            if (matchedIndex < 0) {
+              return yield* Effect.fail(
+                new ValidationError({
+                  message: `Chapter href "${input.href}" was not found in Book ${input.bookId}`,
+                  field: "href",
+                }),
+              );
+            }
+            chapterIndex = matchedIndex;
+          } else {
+            const requestedIndex = input.chapterIndex ?? 0;
+            if (
+              !Number.isInteger(requestedIndex) ||
+              requestedIndex < 0 ||
+              requestedIndex >= totalChapters
+            ) {
+              return yield* Effect.fail(
+                new ValidationError({
+                  message: `chapterIndex ${requestedIndex} is out of range (Book ${input.bookId} has ${totalChapters} chapters, valid indices 0-${totalChapters - 1})`,
+                  field: "chapterIndex",
+                }),
+              );
+            }
+            chapterIndex = requestedIndex;
+          }
+
+          const spineItem = manifest.spine[chapterIndex];
+          if (spineItem === undefined) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Chapter at index ${chapterIndex} could not be resolved`,
+                field: "chapterIndex",
+              }),
+            );
+          }
+
+          const resource = yield* getEpubResource(input.bookId, spineItem.href);
+          if (resource === null) {
+            return yield* Effect.fail(
+              new ValidationError({
+                message: `Chapter resource "${spineItem.href}" is missing from the EPUB archive`,
+                field: "href",
+              }),
+            );
+          }
+
+          const xhtml = new TextDecoder("utf-8").decode(resource.bytes);
+          const extracted = extractPlainTextFromXhtml(xhtml);
+          const tocMatch = manifest.toc.find((item) => {
+            const hashIdx = item.href.indexOf("#");
+            const itemPath =
+              hashIdx >= 0 ? item.href.slice(0, hashIdx) : item.href;
+            return itemPath.toLowerCase() === spineItem.href.toLowerCase();
+          });
+          const title = extracted.title ?? tocMatch?.label ?? null;
+
+          const totalChars = extracted.text.length;
+          const text = extracted.text.slice(offset, offset + maxChars);
+          const nextEnd = offset + text.length;
+          const truncated = nextEnd < totalChars;
+          const nextOffset = truncated ? nextEnd : null;
+
+          return {
+            bookId: manifest.bookId,
+            chapterIndex,
+            totalChapters,
+            href: spineItem.href,
+            title,
+            text,
+            offset,
+            totalChars,
+            truncated,
+            nextOffset,
+          };
         });
 
       const searchMetadata = (
@@ -1359,6 +1535,7 @@ export function makeLibraryServiceLayer(
         getBookFormatFile,
         getEpubManifest,
         getEpubResource,
+        readBookChapter,
       };
     }),
   );
