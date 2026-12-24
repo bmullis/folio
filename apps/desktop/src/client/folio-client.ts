@@ -5,6 +5,7 @@ import {
   CalibreImportResult,
   Collection,
   DeviceProfile,
+  EpubManifest,
   ErrorResponse,
   HealthResponse,
   Highlight,
@@ -12,6 +13,7 @@ import {
   ImportClippingsResult,
   LibraryFacets,
   MetadataCandidate,
+  ReadingProgress,
   SyncStatus,
   type ApplyMetadataInputEncoded,
   type CreateBookInputEncoded,
@@ -24,6 +26,7 @@ import {
   type UpdateBookInput,
   type UpdateCollectionInput,
   type UpdateDeviceProfileInput,
+  type UpdateReadingProgressInput,
 } from "@folio/schema";
 
 export const DEFAULT_DAEMON_BASE_URL = "http://127.0.0.1:4747";
@@ -114,6 +117,29 @@ const BooksArraySchema = Schema.Array(Book);
 const CollectionsArraySchema = Schema.Array(Collection);
 const HighlightsArraySchema = Schema.Array(Highlight);
 const MetadataCandidatesArraySchema = Schema.Array(MetadataCandidate);
+const NullableReadingProgressSchema = Schema.NullOr(ReadingProgress);
+
+function encodeRelativeResourcePath(resourcePath: string): string {
+  const hashIndex = resourcePath.indexOf("#");
+  const rawPath =
+    hashIndex >= 0 ? resourcePath.slice(0, hashIndex) : resourcePath;
+  const fragment = hashIndex >= 0 ? resourcePath.slice(hashIndex + 1) : null;
+  const trimmed = rawPath.replace(/^\/+/, "");
+  const encodedPath = trimmed
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => {
+      try {
+        return encodeURIComponent(decodeURIComponent(segment));
+      } catch {
+        return encodeURIComponent(segment);
+      }
+    })
+    .join("/");
+  return fragment !== null && fragment.length > 0
+    ? `${encodedPath}#${fragment}`
+    : encodedPath;
+}
 
 function normalizeBaseUrl(rawUrl: string): string {
   return rawUrl.replace(/\/+$/, "");
@@ -225,6 +251,37 @@ export class FolioClient {
     const base = `${this.baseUrl}/api/books/${bookId}/cover`;
     if (cacheBust === undefined) return base;
     return `${base}?v=${encodeURIComponent(String(cacheBust))}`;
+  }
+
+  getFormatFileUrl(bookId: number, format: string): string {
+    const normalized = format.trim().toLowerCase();
+    return `${this.baseUrl}/api/books/${bookId}/formats/${encodeURIComponent(normalized)}/file`;
+  }
+
+  getEpubResourceUrl(bookId: number, resourcePath: string): string {
+    const encoded = encodeRelativeResourcePath(resourcePath);
+    return `${this.baseUrl}/api/books/${bookId}/epub/resource/${encoded}`;
+  }
+
+  async getReadingProgress(bookId: number): Promise<ReadingProgress | null> {
+    return this.request(
+      `/api/books/${bookId}/progress`,
+      NullableReadingProgressSchema,
+    );
+  }
+
+  async updateReadingProgress(
+    bookId: number,
+    input: UpdateReadingProgressInput,
+  ): Promise<ReadingProgress> {
+    return this.request(`/api/books/${bookId}/progress`, ReadingProgress, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getEpubManifest(bookId: number): Promise<EpubManifest> {
+    return this.request(`/api/books/${bookId}/epub/manifest`, EpubManifest);
   }
 
   async getHealth(): Promise<HealthResponse> {

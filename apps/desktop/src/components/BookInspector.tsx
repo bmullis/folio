@@ -32,6 +32,11 @@ import {
   type BookDraft,
 } from "../state/inspector-state";
 import type { FormattedSyncError } from "../state/kindle-highlights-state";
+import {
+  formatProgressPercent,
+  getReadableFormats,
+  type ReaderFormat,
+} from "../state/reader-state";
 import { BookCover } from "./BookCover";
 import { getReadingStatusBadge, type FolioTheme } from "./theme";
 
@@ -55,6 +60,7 @@ export interface BookInspectorProps {
   ) => Promise<{ readonly ok: boolean; readonly error?: FormattedSyncError }>;
   readonly onOpenKindleSettings: () => void;
   readonly onOpenEnrichment: (book: Book) => void;
+  readonly onReadBook: (book: Book, format: ReaderFormat) => void;
   readonly onCreateCollection: () => void;
   readonly onClose: () => void;
   readonly theme: FolioTheme;
@@ -82,6 +88,7 @@ export function BookInspector({
   onUnsyncFromKindle,
   onOpenKindleSettings,
   onOpenEnrichment,
+  onReadBook,
   onCreateCollection,
   onClose,
   theme,
@@ -126,6 +133,10 @@ export function BookInspector({
 
   const diff = useMemo(() => buildUpdateBookDiff(book, draft), [book, draft]);
   const statusBadge = getReadingStatusBadge(book.readingStatus, theme.isDark);
+  const readableFormats = useMemo(
+    () => getReadableFormats(book.formats),
+    [book.formats],
+  );
   const inputKeyPrefix = `${book.id}:${book.updatedAt}:${draftRevision}`;
 
   const readingStatusIndex = READING_STATUS_SEGMENTS.findIndex(
@@ -369,6 +380,25 @@ export function BookInspector({
                     {book.syncedToKindle ? "Synced to Kindle" : "Not Synced"}
                   </Text>
                 </View>
+
+                {book.readingProgress !== undefined &&
+                book.readingProgress !== null ? (
+                  <View
+                    style={{
+                      background: theme.accentMuted,
+                      cornerRadius: 5,
+                    }}
+                    layout={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                  >
+                    <Text
+                      fontSize={10}
+                      fontWeight="medium"
+                      color={theme.accent}
+                    >
+                      {`${formatProgressPercent(book.readingProgress.percent)} read`}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
               {/* Formats list */}
@@ -410,6 +440,61 @@ export function BookInspector({
           </View>
 
           <View style={{ background: theme.divider }} layout={{ height: 1 }} />
+
+          {/* Built-in Reader Actions */}
+          {readableFormats.hasEpub || readableFormats.hasPdf ? (
+            <>
+              <View layout={{ gap: 8 }}>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <Text
+                    fontSize={11}
+                    fontWeight="semibold"
+                    color={theme.textSecondary}
+                  >
+                    READER
+                  </Text>
+                  {book.readingProgress !== undefined &&
+                  book.readingProgress !== null ? (
+                    <Text fontSize={11} color={theme.textSecondary}>
+                      {`${formatProgressPercent(book.readingProgress.percent)} (${book.readingProgress.format.toUpperCase()})`}
+                    </Text>
+                  ) : null}
+                </View>
+                {isDesktopSupported() ? (
+                  <View layout={{ flexDirection: "row", gap: 8 }}>
+                    {readableFormats.hasEpub ? (
+                      <Button
+                        title="Read EPUB"
+                        symbolName="book.pages"
+                        size="small"
+                        disabled={saving || deleting}
+                        onPress={() => onReadBook(book, "epub")}
+                      />
+                    ) : null}
+                    {readableFormats.hasPdf ? (
+                      <Button
+                        title="Read PDF"
+                        symbolName="doc.richtext"
+                        size="small"
+                        disabled={saving || deleting}
+                        onPress={() => onReadBook(book, "pdf")}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+              <View
+                style={{ background: theme.divider }}
+                layout={{ height: 1 }}
+              />
+            </>
+          ) : null}
 
           {/* Kindle Sync Controls */}
           <View layout={{ gap: 8 }}>

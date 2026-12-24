@@ -5,12 +5,14 @@ import type {
   CalibreImportResult,
   Collection,
   DeviceProfile,
+  EpubManifest,
   HealthResponse,
   Highlight,
   ImportBookResponse,
   ImportClippingsResult,
   LibraryFacets,
   MetadataCandidate,
+  ReadingProgress,
   SyncStatus,
 } from "@folio/schema";
 import {
@@ -824,5 +826,112 @@ describe("FolioClient", () => {
         expect(err.endpoint).toBe("/api/import/calibre/preview");
       }
     }
+  });
+
+  test("getFormatFileUrl and getEpubResourceUrl build properly encoded daemon URLs", () => {
+    const client = new FolioClient({ baseUrl: "http://127.0.0.1:4747/" });
+
+    expect(client.getFormatFileUrl(42, "PDF")).toBe(
+      "http://127.0.0.1:4747/api/books/42/formats/pdf/file",
+    );
+    expect(client.getFormatFileUrl(42, " epub ")).toBe(
+      "http://127.0.0.1:4747/api/books/42/formats/epub/file",
+    );
+    expect(
+      client.getEpubResourceUrl(42, "/OEBPS/Text/chapter 1.xhtml#sec-2"),
+    ).toBe(
+      "http://127.0.0.1:4747/api/books/42/epub/resource/OEBPS/Text/chapter%201.xhtml#sec-2",
+    );
+    expect(
+      client.getEpubResourceUrl(42, "OEBPS/chapter%201.xhtml"),
+    ).toBe(
+      "http://127.0.0.1:4747/api/books/42/epub/resource/OEBPS/chapter%201.xhtml",
+    );
+  });
+
+  test("getReadingProgress and updateReadingProgress call /api/books/:id/progress and decode ReadingProgress", async () => {
+    const progress: ReadingProgress = {
+      bookId: 1,
+      format: "epub",
+      locator: "OEBPS/ch1.xhtml#0.5000",
+      percent: 25,
+      updatedAt: "2026-01-10T12:00:00.000Z",
+    };
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    let returnNull = true;
+    const stubFetch: FetchLike = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if ((init?.method ?? "GET") === "GET" && returnNull) {
+        return jsonRes(null);
+      }
+      return jsonRes(progress);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const initial = await client.getReadingProgress(1);
+    expect(initial).toBeNull();
+
+    returnNull = false;
+    const saved = await client.updateReadingProgress(1, {
+      format: "epub",
+      locator: "OEBPS/ch1.xhtml#0.5000",
+      percent: 25,
+    });
+    const fetched = await client.getReadingProgress(1);
+
+    expect(saved).toEqual(progress);
+    expect(fetched).toEqual(progress);
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4747/api/books/1/progress",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "http://127.0.0.1:4747/api/books/1/progress",
+        method: "PUT",
+        body: {
+          format: "epub",
+          locator: "OEBPS/ch1.xhtml#0.5000",
+          percent: 25,
+        },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/books/1/progress",
+        method: "GET",
+        body: undefined,
+      },
+    ]);
+  });
+
+  test("getEpubManifest calls GET /api/books/:id/epub/manifest and decodes EpubManifest", async () => {
+    let capturedUrl = "";
+    const manifest: EpubManifest = {
+      bookId: 1,
+      title: "The Left Hand of Darkness",
+      opfDir: "OEBPS",
+      spine: [
+        {
+          id: "ch1",
+          href: "OEBPS/ch1.xhtml",
+          mediaType: "application/xhtml+xml",
+        },
+      ],
+      toc: [{ label: "Chapter 1", href: "OEBPS/ch1.xhtml" }],
+    };
+    const stubFetch: FetchLike = async (input) => {
+      capturedUrl = String(input);
+      return jsonRes(manifest);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const result = await client.getEpubManifest(1);
+
+    expect(capturedUrl).toBe("http://127.0.0.1:4747/api/books/1/epub/manifest");
+    expect(result).toEqual(manifest);
   });
 });
