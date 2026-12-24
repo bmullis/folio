@@ -11,19 +11,26 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { strToU8, zipSync } from "fflate";
 import {
   Book,
+  CalibreImportPreview,
+  CalibreImportResult,
   CalibreMissingError,
   Collection,
   DatabaseError,
+  DeviceProfile,
   ErrorResponse,
+  ImportBookResponse,
+  ImportClippingsResult,
+  ImportFolderResult,
   LibraryFacets,
+  McpDeleteHighlightOutput,
   McpListBooksOutput,
   McpListCollectionsOutput,
   McpListHighlightsOutput,
   McpSearchMetadataOutput,
   MetadataFetchError,
+  ReadingProgress,
   SyncStatus,
   type ActiveTransport,
-  type DeviceProfile,
   type MetadataCandidate,
 } from "@folio/schema";
 import { CalibreConverter } from "../src/calibre-converter";
@@ -71,12 +78,14 @@ interface TestHarnessOptions {
   readonly calibreAvailable?: boolean;
   readonly usbAvailable?: boolean;
   readonly sshAvailable?: boolean;
+  readonly deviceClippings?: string;
 }
 
 interface TestHarness {
   readonly client: Client;
   readonly mcpServer: FolioMcpServer;
   readonly runtime: ManagedRuntime.ManagedRuntime<LibraryService, DatabaseError>;
+  readonly tmpDir: string;
   readonly uploads: Array<{ remoteFileName: string; remotePath: string }>;
   readonly deletions: Array<{ remotePath: string }>;
   readonly conversions: Array<{ inputPath: string; outputPath: string }>;
@@ -191,7 +200,7 @@ async function createTestHarness(
       deletions.push({ remotePath });
       return Effect.void;
     },
-    readClippings: () => Effect.succeed(""),
+    readClippings: () => Effect.succeed(options.deviceClippings ?? ""),
   };
 
   const repoLayer = makeLibraryRepoFromDatabaseLayer(db);
@@ -246,6 +255,7 @@ async function createTestHarness(
     client,
     mcpServer,
     runtime,
+    tmpDir,
     uploads,
     deletions,
     conversions,
@@ -313,23 +323,52 @@ function parseToolError(result: unknown): ErrorResponse {
 }
 
 describe("Folio MCP Server", () => {
-  test("listTools advertises all 10 Folio tools with valid object schemas", async () => {
+  test("listTools advertises all 22 Folio tools with valid object schemas and annotations", async () => {
     const { client } = await createTestHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
+      "folio_apply_metadata",
+      "folio_create_book",
+      "folio_delete_book",
+      "folio_delete_highlight",
       "folio_device_status",
       "folio_get_book",
+      "folio_get_device_profile",
       "folio_get_facets",
+      "folio_import_book",
+      "folio_import_calibre",
+      "folio_import_clippings",
+      "folio_import_folder",
       "folio_list_books",
       "folio_list_collections",
       "folio_list_highlights",
       "folio_manage_collection",
+      "folio_preview_calibre_import",
       "folio_search_metadata",
       "folio_sync_book",
       "folio_update_book",
+      "folio_update_device_profile",
+      "folio_update_reading_progress",
     ]);
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get("folio_delete_book")?.annotations?.destructiveHint).toBe(
+      true,
+    );
+    expect(
+      byName.get("folio_delete_highlight")?.annotations?.destructiveHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_preview_calibre_import")?.annotations?.readOnlyHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_get_device_profile")?.annotations?.readOnlyHint,
+    ).toBe(true);
+    expect(
+      byName.get("folio_apply_metadata")?.annotations?.openWorldHint,
+    ).toBe(true);
 
     for (const tool of tools) {
       expect(tool.description).toBeDefined();
@@ -797,6 +836,562 @@ describe("Folio MCP Server", () => {
     expect(unknownToolErr.error).toBe("UnknownToolError");
   });
 
+  test("folio_import_book imports local EPUB with tags/collections and deduplicates by SHA-256", async () => {
+    const { client, runtime, tmpDir } = await createTestHarness();
+
+    const col = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.createCollection({ name: "Inbox", symbolName: "tray" }),
+      ),
+    );
+
+    const epubPath = path.join(tmpDir, "dune-import.epub");
+    fs.writeFileSync(epubPath, buildMinimalEpub("Dune", "Frank Herbert"));
+
+    const first = parseToolJson(
+      await client.callTool({
+        name: "folio_import_book",
+        arguments: {
+          filePath: epubPath,
+          tags: ["sci-fi", "desert"],
+          collectionIds: [col.id],
+        },
+      }),
+      ImportBookResponse,
+    );
+    expect(first.deduplicated).toBe(false);
+    expect(first.book.title).toBe("Dune");
+    expect(first.book.authors).toEqual(["Frank Herbert"]);
+    expect(first.book.tags).toEqual(["desert", "sci-fi"]);
+    expect(first.book.collectionIds).toEqual([col.id]);
+    expect(first.book.formats).toHaveLength(1);
+
+    const second = parseToolJson(
+      await client.callTool({
+        name: "folio_import_book",
+        arguments: { filePath: epubPath },
+      }),
+      ImportBookResponse,
+    );
+    expect(second.deduplicated).toBe(true);
+    expect(second.book.id).toBe(first.book.id);
+
+    const missingErr = parseToolError(
+      await client.callTool({
+        name: "folio_import_book",
+        arguments: { filePath: path.join(tmpDir, "missing.epub") },
+      }),
+    );
+    expect(missingErr.error).toBe("StorageError");
+  });
+
+  test("folio_import_folder supports dryRun, recursive scanning, symlink containment, and SHA-256 dedup", async () => {
+    const { client, tmpDir } = await createTestHarness();
+
+    const scanDir = path.join(tmpDir, "ebooks");
+    const subDir = path.join(scanDir, "nested");
+    const outsideDir = path.join(tmpDir, "outside");
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    const epub1 = path.join(scanDir, "hyperion.epub");
+    const pdf1 = path.join(scanDir, "manual.pdf");
+    const emptyEpub = path.join(scanDir, "empty.epub");
+    const ignoredTxt = path.join(scanDir, "readme.txt");
+    const nestedEpub = path.join(subDir, "foundation.epub");
+    const outsideEpub = path.join(outsideDir, "secret.epub");
+
+    fs.writeFileSync(epub1, buildMinimalEpub("Hyperion", "Dan Simmons"));
+    fs.writeFileSync(pdf1, new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]));
+    fs.writeFileSync(emptyEpub, new Uint8Array());
+    fs.writeFileSync(ignoredTxt, "not an ebook");
+    fs.writeFileSync(
+      nestedEpub,
+      buildMinimalEpub("Foundation", "Isaac Asimov"),
+    );
+    fs.writeFileSync(
+      outsideEpub,
+      buildMinimalEpub("Outside Secret", "Escaped Author"),
+    );
+    fs.symlinkSync(outsideEpub, path.join(scanDir, "escape.epub"));
+
+    // Non-recursive dryRun makes zero mutations
+    const dryTop = parseToolJson(
+      await client.callTool({
+        name: "folio_import_folder",
+        arguments: { dirPath: scanDir, dryRun: true, recursive: false },
+      }),
+      ImportFolderResult,
+    );
+    expect(dryTop.dryRun).toBe(true);
+    expect(dryTop.scanned).toBe(3);
+    expect(dryTop.imported).toBe(2);
+    expect(dryTop.skippedDuplicates).toBe(0);
+    expect(dryTop.failed).toBe(1);
+    expect(
+      dryTop.files.filter((f) => f.status === "would_import"),
+    ).toHaveLength(2);
+    expect(dryTop.files.find((f) => f.status === "failed")?.filePath).toBe(
+      emptyEpub,
+    );
+
+    const facetsAfterDry = parseToolJson(
+      await client.callTool({ name: "folio_get_facets", arguments: {} }),
+      LibraryFacets,
+    );
+    expect(facetsAfterDry.totalBooks).toBe(0);
+
+    // Recursive actual import ingests all 3 valid ebooks and skips empty + escaping symlink
+    const imported = parseToolJson(
+      await client.callTool({
+        name: "folio_import_folder",
+        arguments: {
+          dirPath: scanDir,
+          recursive: true,
+          dryRun: false,
+          tags: ["batch-import"],
+        },
+      }),
+      ImportFolderResult,
+    );
+    expect(imported.dryRun).toBe(false);
+    expect(imported.scanned).toBe(4);
+    expect(imported.imported).toBe(3);
+    expect(imported.skippedDuplicates).toBe(0);
+    expect(imported.failed).toBe(1);
+
+    const books = parseToolJson(
+      await client.callTool({
+        name: "folio_list_books",
+        arguments: { tag: "batch-import" },
+      }),
+      McpListBooksOutput,
+    );
+    expect(books.count).toBe(3);
+
+    // Subsequent dryRun & live run detect all 3 as duplicates
+    const secondDry = parseToolJson(
+      await client.callTool({
+        name: "folio_import_folder",
+        arguments: { dirPath: scanDir, recursive: true, dryRun: true },
+      }),
+      ImportFolderResult,
+    );
+    expect(secondDry.imported).toBe(0);
+    expect(secondDry.skippedDuplicates).toBe(3);
+    expect(secondDry.failed).toBe(1);
+
+    const secondLive = parseToolJson(
+      await client.callTool({
+        name: "folio_import_folder",
+        arguments: { dirPath: scanDir, recursive: true, dryRun: false },
+      }),
+      ImportFolderResult,
+    );
+    expect(secondLive.imported).toBe(0);
+    expect(secondLive.skippedDuplicates).toBe(3);
+    expect(secondLive.failed).toBe(1);
+
+    // Missing directory returns ValidationError
+    const missingDirErr = parseToolError(
+      await client.callTool({
+        name: "folio_import_folder",
+        arguments: { dirPath: path.join(tmpDir, "does-not-exist") },
+      }),
+    );
+    expect(missingDirErr.error).toBe("ValidationError");
+
+    // File path instead of directory returns ValidationError
+    const fileAsDirErr = parseToolError(
+      await client.callTool({
+        name: "folio_import_folder",
+        arguments: { dirPath: epub1 },
+      }),
+    );
+    expect(fileAsDirErr.error).toBe("ValidationError");
+  });
+
+  test("folio_create_book and folio_delete_book create and permanently delete Books", async () => {
+    const { client } = await createTestHarness();
+
+    const created = parseToolJson(
+      await client.callTool({
+        name: "folio_create_book",
+        arguments: {
+          title: "The Dispossessed",
+          authors: ["Ursula K. Le Guin"],
+          series: "Hainish Cycle",
+          seriesIndex: 1,
+          tags: ["sci-fi", "anarchism"],
+        },
+      }),
+      Book,
+    );
+    expect(created.title).toBe("The Dispossessed");
+    expect(created.readingStatus).toBe("unread");
+    expect(created.tags).toEqual(["anarchism", "sci-fi"]);
+
+    const deleted = parseToolJson(
+      await client.callTool({
+        name: "folio_delete_book",
+        arguments: { bookId: created.id },
+      }),
+      Book,
+    );
+    expect(deleted.id).toBe(created.id);
+
+    const getAfterDelete = parseToolError(
+      await client.callTool({
+        name: "folio_get_book",
+        arguments: { bookId: created.id },
+      }),
+    );
+    expect(getAfterDelete.error).toBe("BookNotFoundError");
+
+    const deleteMissing = parseToolError(
+      await client.callTool({
+        name: "folio_delete_book",
+        arguments: { bookId: 99999 },
+      }),
+    );
+    expect(deleteMissing.error).toBe("BookNotFoundError");
+  });
+
+  test("folio_apply_metadata updates Book metadata fields and downloads Cover", async () => {
+    const { client } = await createTestHarness();
+
+    const book = parseToolJson(
+      await client.callTool({
+        name: "folio_create_book",
+        arguments: { title: "Untitled Draft" },
+      }),
+      Book,
+    );
+
+    const enriched = parseToolJson(
+      await client.callTool({
+        name: "folio_apply_metadata",
+        arguments: {
+          bookId: book.id,
+          title: "Solaris",
+          authors: ["Stanislaw Lem"],
+          publisher: "Harcourt",
+          publishedDate: "1961",
+          isbn: "9780156027601",
+          description: "First contact with an oceanic intelligence.",
+          tags: ["sci-fi", "classic"],
+          coverUrl: "https://example.org/solaris.jpg",
+        },
+      }),
+      Book,
+    );
+    expect(enriched.title).toBe("Solaris");
+    expect(enriched.authors).toEqual(["Stanislaw Lem"]);
+    expect(enriched.isbn).toBe("9780156027601");
+    expect(enriched.hasCover).toBe(true);
+    expect(enriched.coverPath).not.toBeNull();
+    if (enriched.coverPath !== null) {
+      expect(fs.existsSync(enriched.coverPath)).toBe(true);
+    }
+
+    const missingErr = parseToolError(
+      await client.callTool({
+        name: "folio_apply_metadata",
+        arguments: { bookId: 40404, title: "Nope" },
+      }),
+    );
+    expect(missingErr.error).toBe("BookNotFoundError");
+  });
+
+  test("folio_preview_calibre_import and folio_import_calibre inspect and import Calibre libraries", async () => {
+    const { client, tmpDir } = await createTestHarness();
+
+    const calibreDir = path.join(tmpDir, "calibre-lib");
+    const bookRelDir = path.join("Frank Herbert", "Dune (1)");
+    fs.mkdirSync(path.join(calibreDir, bookRelDir), { recursive: true });
+    fs.writeFileSync(
+      path.join(calibreDir, bookRelDir, "Dune - Frank Herbert.epub"),
+      buildMinimalEpub("Dune", "Frank Herbert"),
+    );
+
+    const calibreDb = new Database(path.join(calibreDir, "metadata.db"));
+    calibreDb.exec(`
+      CREATE TABLE books (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        pubdate TIMESTAMP DEFAULT '0101-01-01 00:00:00+00:00',
+        series_index REAL NOT NULL DEFAULT 1.0,
+        isbn TEXT DEFAULT '',
+        path TEXT NOT NULL DEFAULT '',
+        has_cover INTEGER DEFAULT 0
+      );
+      CREATE TABLE authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+      CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, author INTEGER NOT NULL);
+      CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, format TEXT NOT NULL, name TEXT NOT NULL);
+      CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+      CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, tag INTEGER NOT NULL);
+      CREATE TABLE series (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+      CREATE TABLE books_series_link (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, series INTEGER NOT NULL);
+      CREATE TABLE publishers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+      CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, publisher INTEGER NOT NULL);
+      CREATE TABLE ratings (id INTEGER PRIMARY KEY AUTOINCREMENT, rating INTEGER);
+      CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, rating INTEGER NOT NULL);
+      CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL UNIQUE, text TEXT NOT NULL);
+      CREATE TABLE identifiers (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, type TEXT NOT NULL, val TEXT NOT NULL);
+      CREATE TABLE languages (id INTEGER PRIMARY KEY AUTOINCREMENT, lang_code TEXT NOT NULL UNIQUE);
+      CREATE TABLE books_languages_link (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, lang_code INTEGER NOT NULL);
+
+      INSERT INTO books (id, title, pubdate, series_index, isbn, path, has_cover)
+        VALUES (1, 'Dune', '1965-08-01 00:00:00+00:00', 1.0, '9780441172719', '${bookRelDir}', 0);
+      INSERT INTO authors (id, name) VALUES (1, 'Frank Herbert');
+      INSERT INTO books_authors_link (book, author) VALUES (1, 1);
+      INSERT INTO data (book, format, name) VALUES (1, 'EPUB', 'Dune - Frank Herbert');
+      INSERT INTO tags (id, name) VALUES (1, 'Sci-Fi');
+      INSERT INTO books_tags_link (book, tag) VALUES (1, 1);
+      INSERT INTO series (id, name) VALUES (1, 'Dune Chronicles');
+      INSERT INTO books_series_link (book, series) VALUES (1, 1);
+    `);
+    calibreDb.close();
+
+    const preview = parseToolJson(
+      await client.callTool({
+        name: "folio_preview_calibre_import",
+        arguments: { calibreDir },
+      }),
+      CalibreImportPreview,
+    );
+    expect(preview.totalBooks).toBe(1);
+    expect(preview.totalFormats).toBe(1);
+    expect(preview.duplicateFormats).toBe(0);
+    expect(preview.newBooks).toBe(1);
+    expect(preview.sampleTitles).toEqual(["Dune"]);
+
+    const imported = parseToolJson(
+      await client.callTool({
+        name: "folio_import_calibre",
+        arguments: { calibreDir },
+      }),
+      CalibreImportResult,
+    );
+    expect(imported.imported).toBe(1);
+    expect(imported.skippedDuplicates).toBe(0);
+    expect(imported.failed).toBe(0);
+
+    const previewAfter = parseToolJson(
+      await client.callTool({
+        name: "folio_preview_calibre_import",
+        arguments: { calibreDir },
+      }),
+      CalibreImportPreview,
+    );
+    expect(previewAfter.duplicateFormats).toBe(1);
+    expect(previewAfter.newBooks).toBe(0);
+
+    const missingCalibreErr = parseToolError(
+      await client.callTool({
+        name: "folio_preview_calibre_import",
+        arguments: { calibreDir: path.join(tmpDir, "missing-calibre") },
+      }),
+    );
+    expect(missingCalibreErr.error).toBe("ValidationError");
+  });
+
+  test("folio_import_clippings (text & device) and folio_delete_highlight manage Highlights", async () => {
+    const deviceClippings = [
+      "Dune (Frank Herbert)",
+      "- Your Highlight on Location 200-205 | Added on Wednesday, January 3, 2024 12:00:00 PM",
+      "",
+      "The spice must flow.",
+      "==========",
+    ].join("\n");
+
+    const { client } = await createTestHarness({ deviceClippings });
+
+    await client.callTool({
+      name: "folio_create_book",
+      arguments: { title: "Dune", authors: ["Frank Herbert"] },
+    });
+
+    const textClippings = [
+      "Dune (Frank Herbert)",
+      "- Your Highlight on Location 100-104 | Added on Monday, January 1, 2024 10:00:00 AM",
+      "",
+      "I must not fear. Fear is the mind-killer.",
+      "==========",
+    ].join("\n");
+
+    const textResult = parseToolJson(
+      await client.callTool({
+        name: "folio_import_clippings",
+        arguments: { source: "text", rawText: textClippings },
+      }),
+      ImportClippingsResult,
+    );
+    expect(textResult).toEqual({ inserted: 1, total: 1, linked: 1 });
+
+    const deviceResult = parseToolJson(
+      await client.callTool({
+        name: "folio_import_clippings",
+        arguments: { source: "device" },
+      }),
+      ImportClippingsResult,
+    );
+    expect(deviceResult).toEqual({ inserted: 1, total: 1, linked: 1 });
+
+    const listed = parseToolJson(
+      await client.callTool({ name: "folio_list_highlights", arguments: {} }),
+      McpListHighlightsOutput,
+    );
+    expect(listed.count).toBe(2);
+
+    const targetId = listed.highlights[0]?.id;
+    expect(targetId).toBeDefined();
+    if (targetId !== undefined) {
+      const deleted = parseToolJson(
+        await client.callTool({
+          name: "folio_delete_highlight",
+          arguments: { highlightId: targetId },
+        }),
+        McpDeleteHighlightOutput,
+      );
+      expect(deleted).toEqual({ deleted: true, highlightId: targetId });
+
+      const deleteAgainErr = parseToolError(
+        await client.callTool({
+          name: "folio_delete_highlight",
+          arguments: { highlightId: targetId },
+        }),
+      );
+      expect(deleteAgainErr.error).toBe("HighlightNotFoundError");
+    }
+
+    const emptyTextErr = parseToolError(
+      await client.callTool({
+        name: "folio_import_clippings",
+        arguments: { source: "text", rawText: "   " },
+      }),
+    );
+    expect(emptyTextErr.error).toBe("ValidationError");
+  });
+
+  test("folio_get_device_profile and folio_update_device_profile read and persist DeviceProfile", async () => {
+    const { client } = await createTestHarness();
+
+    const initial = parseToolJson(
+      await client.callTool({
+        name: "folio_get_device_profile",
+        arguments: {},
+      }),
+      DeviceProfile,
+    );
+    expect(initial.transport).toBe(DEFAULT_DEVICE_PROFILE.transport);
+
+    const updated = parseToolJson(
+      await client.callTool({
+        name: "folio_update_device_profile",
+        arguments: {
+          name: "Travel E-Reader",
+          transport: "ssh",
+          readerMode: "koreader",
+          sshHost: "192.0.2.42",
+          sshPort: 2222,
+          sshUser: "root",
+          remoteRoot: "/mnt/us/books",
+        },
+      }),
+      DeviceProfile,
+    );
+    expect(updated.name).toBe("Travel E-Reader");
+    expect(updated.transport).toBe("ssh");
+    expect(updated.readerMode).toBe("koreader");
+    expect(updated.sshHost).toBe("192.0.2.42");
+    expect(updated.sshPort).toBe(2222);
+
+    const persisted = parseToolJson(
+      await client.callTool({
+        name: "folio_get_device_profile",
+        arguments: {},
+      }),
+      DeviceProfile,
+    );
+    expect(persisted.name).toBe("Travel E-Reader");
+    expect(persisted.sshHost).toBe("192.0.2.42");
+
+    const invalidPortErr = parseToolError(
+      await client.callTool({
+        name: "folio_update_device_profile",
+        arguments: { sshPort: 99999 },
+      }),
+    );
+    expect(invalidPortErr.error).toBe("ValidationError");
+  });
+
+  test("folio_update_reading_progress saves ReadingProgress and transitions unread to reading", async () => {
+    const { client } = await createTestHarness();
+
+    const book = parseToolJson(
+      await client.callTool({
+        name: "folio_create_book",
+        arguments: { title: "Piranesi", readingStatus: "unread" },
+      }),
+      Book,
+    );
+    expect(book.readingStatus).toBe("unread");
+
+    const progress = parseToolJson(
+      await client.callTool({
+        name: "folio_update_reading_progress",
+        arguments: {
+          bookId: book.id,
+          format: "epub",
+          locator: "OEBPS/ch2.xhtml#0.42",
+          percent: 37.5,
+        },
+      }),
+      ReadingProgress,
+    );
+    expect(progress.bookId).toBe(book.id);
+    expect(progress.format).toBe("epub");
+    expect(progress.locator).toBe("OEBPS/ch2.xhtml#0.42");
+    expect(progress.percent).toBe(37.5);
+
+    const reloaded = parseToolJson(
+      await client.callTool({
+        name: "folio_get_book",
+        arguments: { bookId: book.id },
+      }),
+      Book,
+    );
+    expect(reloaded.readingStatus).toBe("reading");
+    expect(reloaded.readingProgress?.percent).toBe(37.5);
+
+    const missingBookErr = parseToolError(
+      await client.callTool({
+        name: "folio_update_reading_progress",
+        arguments: {
+          bookId: 99999,
+          format: "epub",
+          locator: "ch1",
+          percent: 10,
+        },
+      }),
+    );
+    expect(missingBookErr.error).toBe("BookNotFoundError");
+
+    const invalidPercentErr = parseToolError(
+      await client.callTool({
+        name: "folio_update_reading_progress",
+        arguments: {
+          bookId: book.id,
+          format: "epub",
+          locator: "ch1",
+          percent: 150,
+        },
+      }),
+    );
+    expect(invalidPercentErr.error).toBe("ValidationError");
+  });
+
   test("stdio entrypoint src/mcp.ts serves MCP over stdio without polluting stdout", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "folio-mcp-stdio-"));
     const daemonDir = path.resolve(import.meta.dir, "..");
@@ -825,7 +1420,7 @@ describe("Folio MCP Server", () => {
     await client.connect(transport);
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(22);
 
     const facets = parseToolJson(
       await client.callTool({

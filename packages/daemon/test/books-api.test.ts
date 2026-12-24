@@ -711,6 +711,7 @@ describe("HTTP daemon Books API", () => {
       removeBooksFromCollection: () => Effect.fail(dbFailure),
       setCollectionBooks: () => Effect.fail(dbFailure),
       importBook: () => Effect.fail(dbFailure),
+      importFolder: () => Effect.fail(dbFailure),
       previewCalibreImport: () => Effect.fail(dbFailure),
       importCalibreLibrary: () => Effect.fail(dbFailure),
       getBookCover: () => Effect.fail(dbFailure),

@@ -17,18 +17,33 @@ import {
 import {
   Book,
   BookNotFoundError,
+  CalibreImportPreview,
+  CalibreImportRequest,
+  CalibreImportResult,
   CalibreMissingError,
   Collection,
   CollectionNotFoundError,
   ConversionError,
+  CreateBookInput,
   DatabaseError,
+  DeviceProfile,
   HighlightNotFoundError,
+  ImportBookResponse,
+  ImportClippingsInput,
+  ImportClippingsResult,
+  ImportFolderResult,
   KindleTransportError,
   LibraryFacets,
   ListBooksQuery,
   ListHighlightsQuery,
+  McpApplyMetadataInput,
+  McpDeleteBookInput,
+  McpDeleteHighlightInput,
+  McpDeleteHighlightOutput,
   McpEmptyInput,
   McpGetBookInput,
+  McpImportBookInput,
+  McpImportFolderInput,
   McpListBooksOutput,
   McpListCollectionsOutput,
   McpListHighlightsOutput,
@@ -36,14 +51,19 @@ import {
   McpSearchMetadataOutput,
   McpSyncBookInput,
   McpUpdateBookInput,
+  McpUpdateReadingProgressInput,
   MetadataFetchError,
   MetadataSearchQuery,
+  ReadingProgress,
   StorageError,
   SyncStatus,
+  UpdateDeviceProfileInput,
   ValidationError,
+  type ApplyMetadataInput,
   type ErrorResponse,
   type UpdateBookInput,
   type UpdateCollectionInput,
+  type UpdateReadingProgressInput,
 } from "@folio/schema";
 import packageJson from "../package.json";
 import { LibraryService } from "./library-service";
@@ -550,6 +570,311 @@ function makeToolDefinitions(): ReadonlyArray<ToolDefinition> {
           return yield* encodeToolSuccess(Book, synced);
         }),
     },
+    {
+      spec: {
+        name: "folio_import_book",
+        description:
+          "Import a single local ebook file (.epub, .pdf, .azw3, .mobi, .kfx) into the Library with SHA-256 deduplication and optional Tags and Collection memberships.",
+        inputSchema: toToolObjectSchema(McpImportBookInput),
+        outputSchema: toToolObjectSchema(ImportBookResponse),
+        annotations: {
+          title: "Import Book from File",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpImportBookInput, rawArgs);
+          const library = yield* LibraryService;
+          const result = yield* library.importBook({
+            kind: "filePath",
+            filePath: input.filePath,
+            ...(input.tags !== undefined ? { tags: input.tags } : {}),
+            ...(input.collectionIds !== undefined
+              ? { collectionIds: input.collectionIds }
+              : {}),
+          });
+          return yield* encodeToolSuccess(ImportBookResponse, result);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_import_folder",
+        description:
+          "Scan a local directory for supported ebook files (.epub, .pdf, .azw3, .mobi, .kfx) and import them with SHA-256 deduplication. Supports recursive scanning and dryRun preview mode.",
+        inputSchema: toToolObjectSchema(McpImportFolderInput),
+        outputSchema: toToolObjectSchema(ImportFolderResult),
+        annotations: {
+          title: "Import Ebooks from Folder",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpImportFolderInput, rawArgs);
+          const library = yield* LibraryService;
+          const result = yield* library.importFolder({
+            dirPath: input.dirPath,
+            recursive: input.recursive,
+            dryRun: input.dryRun,
+            ...(input.tags !== undefined ? { tags: input.tags } : {}),
+            ...(input.collectionIds !== undefined
+              ? { collectionIds: input.collectionIds }
+              : {}),
+          });
+          return yield* encodeToolSuccess(ImportFolderResult, result);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_create_book",
+        description:
+          "Create a new Book record directly in the Library with bibliographic metadata, Tags, and Collection memberships.",
+        inputSchema: toToolObjectSchema(CreateBookInput),
+        outputSchema: toToolObjectSchema(Book),
+        annotations: {
+          title: "Create Book",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(CreateBookInput, rawArgs);
+          const library = yield* LibraryService;
+          const created = yield* library.createBook(input);
+          return yield* encodeToolSuccess(Book, created);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_delete_book",
+        description:
+          "Permanently delete a Book and its managed Book Format files and Cover from the Library.",
+        inputSchema: toToolObjectSchema(McpDeleteBookInput),
+        outputSchema: toToolObjectSchema(Book),
+        annotations: {
+          title: "Delete Book",
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpDeleteBookInput, rawArgs);
+          const library = yield* LibraryService;
+          const deleted = yield* library.deleteBook(input.bookId);
+          return yield* encodeToolSuccess(Book, deleted);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_apply_metadata",
+        description:
+          "Apply bibliographic metadata from a Metadata Candidate to a Book and optionally download and store its Cover image.",
+        inputSchema: toToolObjectSchema(McpApplyMetadataInput),
+        outputSchema: toToolObjectSchema(Book),
+        annotations: {
+          title: "Apply Metadata and Cover",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpApplyMetadataInput, rawArgs);
+          const { bookId, ...rest } = input;
+          const payload: ApplyMetadataInput = rest;
+          const library = yield* LibraryService;
+          const updated = yield* library.applyMetadata(bookId, payload);
+          return yield* encodeToolSuccess(Book, updated);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_preview_calibre_import",
+        description:
+          "Run a read-only Calibre Import Preview on an existing Calibre library directory (metadata.db) to count Books, Book Formats, Tags, series, and SHA-256 duplicates before importing.",
+        inputSchema: toToolObjectSchema(CalibreImportRequest),
+        outputSchema: toToolObjectSchema(CalibreImportPreview),
+        annotations: {
+          title: "Preview Calibre Import",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(CalibreImportRequest, rawArgs);
+          const library = yield* LibraryService;
+          const preview = yield* library.previewCalibreImport(input.calibreDir);
+          return yield* encodeToolSuccess(CalibreImportPreview, preview);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_import_calibre",
+        description:
+          "Import Books, Book Formats, Covers, Tags, series, and ratings from an existing Calibre library directory (metadata.db) with SHA-256 deduplication.",
+        inputSchema: toToolObjectSchema(CalibreImportRequest),
+        outputSchema: toToolObjectSchema(CalibreImportResult),
+        annotations: {
+          title: "Import Calibre Library",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(CalibreImportRequest, rawArgs);
+          const library = yield* LibraryService;
+          const result = yield* library.importCalibreLibrary(input.calibreDir);
+          return yield* encodeToolSuccess(CalibreImportResult, result);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_import_clippings",
+        description:
+          "Import Kindle Clippings either from raw My Clippings.txt text (source: 'text') or directly from the connected Kindle device (source: 'device'), deduplicating by fingerprint and linking Highlights to matching Books.",
+        inputSchema: toToolObjectSchema(ImportClippingsInput),
+        outputSchema: toToolObjectSchema(ImportClippingsResult),
+        annotations: {
+          title: "Import Kindle Clippings",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(ImportClippingsInput, rawArgs);
+          const library = yield* LibraryService;
+          const result = yield* library.importClippings(input);
+          return yield* encodeToolSuccess(ImportClippingsResult, result);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_delete_highlight",
+        description: "Permanently delete a Highlight from the Library by ID.",
+        inputSchema: toToolObjectSchema(McpDeleteHighlightInput),
+        outputSchema: toToolObjectSchema(McpDeleteHighlightOutput),
+        annotations: {
+          title: "Delete Highlight",
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(McpDeleteHighlightInput, rawArgs);
+          const library = yield* LibraryService;
+          const deleted = yield* library.deleteHighlight(input.highlightId);
+          const output: McpDeleteHighlightOutput = {
+            deleted: true,
+            highlightId: deleted.id,
+          };
+          return yield* encodeToolSuccess(McpDeleteHighlightOutput, output);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_get_device_profile",
+        description:
+          "Get the current Kindle Device Profile configuration including Transport preference, reader mode, USB mount path, and SSH settings.",
+        inputSchema: toToolObjectSchema(McpEmptyInput),
+        outputSchema: toToolObjectSchema(DeviceProfile),
+        annotations: {
+          title: "Get Device Profile",
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          yield* decodeToolArgs(McpEmptyInput, rawArgs);
+          const library = yield* LibraryService;
+          const profile = yield* library.getDeviceProfile();
+          return yield* encodeToolSuccess(DeviceProfile, profile);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_update_device_profile",
+        description:
+          "Update the Kindle Device Profile settings (name, Transport preference, reader mode, USB mount path, SSH host/port/user/key, and remote root).",
+        inputSchema: toToolObjectSchema(UpdateDeviceProfileInput),
+        outputSchema: toToolObjectSchema(DeviceProfile),
+        annotations: {
+          title: "Update Device Profile",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(
+            UpdateDeviceProfileInput,
+            rawArgs,
+          );
+          const library = yield* LibraryService;
+          const updated = yield* library.updateDeviceProfile(input);
+          return yield* encodeToolSuccess(DeviceProfile, updated);
+        }),
+    },
+    {
+      spec: {
+        name: "folio_update_reading_progress",
+        description:
+          "Update Reading Progress (format, locator, and percent 0-100) for a Book, automatically transitioning Reading Status from unread to reading.",
+        inputSchema: toToolObjectSchema(McpUpdateReadingProgressInput),
+        outputSchema: toToolObjectSchema(ReadingProgress),
+        annotations: {
+          title: "Update Reading Progress",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      execute: (rawArgs) =>
+        Effect.gen(function* () {
+          const input = yield* decodeToolArgs(
+            McpUpdateReadingProgressInput,
+            rawArgs,
+          );
+          const { bookId, ...rest } = input;
+          const payload: UpdateReadingProgressInput = rest;
+          const library = yield* LibraryService;
+          const progress = yield* library.updateReadingProgress(
+            bookId,
+            payload,
+          );
+          return yield* encodeToolSuccess(ReadingProgress, progress);
+        }),
+    },
   ];
 }
 
@@ -667,7 +992,7 @@ export function createFolioMcpServer<E>(
         tools: {},
       },
       instructions:
-        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, search and update Books, curate Collections, search online Metadata Candidates, browse Kindle Highlights, and sync Books to a Kindle.",
+        "Folio local-first book Library manager. Use the folio_* tools to inspect Library Facets, ingest local ebooks or folders or Calibre libraries, create/search/update/delete Books, curate Collections, search and apply online Metadata Candidates and Covers, import/browse/delete Kindle Clippings and Highlights, inspect or update the Kindle Device Profile, update Reading Progress, and sync Books to a Kindle.",
     },
   );
 

@@ -27,14 +27,23 @@ import {
   HealthResponse,
   Highlight,
   HighlightNotFoundError,
+  ImportBookResponse,
   ImportClippingsInput,
   ImportClippingsResult,
+  ImportFolderFileOutcome,
+  ImportFolderResult,
   KindleTransportError,
   LibraryFacets,
   ListBooksQuery,
   ListHighlightsQuery,
+  McpApplyMetadataInput,
+  McpDeleteBookInput,
+  McpDeleteHighlightInput,
+  McpDeleteHighlightOutput,
   McpEmptyInput,
   McpGetBookInput,
+  McpImportBookInput,
+  McpImportFolderInput,
   McpListBooksOutput,
   McpListCollectionsOutput,
   McpListHighlightsOutput,
@@ -42,6 +51,7 @@ import {
   McpSearchMetadataOutput,
   McpSyncBookInput,
   McpUpdateBookInput,
+  McpUpdateReadingProgressInput,
   MetadataCandidate,
   MetadataFetchError,
   MetadataSearchQuery,
@@ -705,6 +715,126 @@ describe("@folio/schema MCP tool contracts", () => {
       action: "unsync",
     });
     expect(unsync.action).toBe("unsync");
+
+    const importBook = Schema.decodeUnknownSync(McpImportBookInput)({
+      filePath: "  /tmp/dune.epub  ",
+      tags: ["sci-fi"],
+      collectionIds: [1, 2],
+    });
+    expect(importBook.filePath).toBe("/tmp/dune.epub");
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpImportBookInput)({
+          filePath: "   ",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpImportBookInput)({
+          filePath: "/tmp/dune.epub",
+          collectionIds: [0],
+        }),
+      ),
+    ).toBe(true);
+
+    const importFolderDefault = Schema.decodeUnknownSync(McpImportFolderInput)({
+      dirPath: "  /tmp/ebooks  ",
+    });
+    expect(importFolderDefault).toEqual({
+      dirPath: "/tmp/ebooks",
+      recursive: false,
+      dryRun: false,
+    });
+
+    const importFolderFull = Schema.decodeUnknownSync(McpImportFolderInput)({
+      dirPath: "/tmp/ebooks",
+      recursive: true,
+      dryRun: true,
+      tags: ["inbox"],
+      collectionIds: [3],
+    });
+    expect(importFolderFull.recursive).toBe(true);
+    expect(importFolderFull.dryRun).toBe(true);
+
+    const folderOutcome = Schema.decodeUnknownSync(ImportFolderFileOutcome)({
+      filePath: "/tmp/ebooks/dune.epub",
+      format: "epub",
+      status: "imported",
+      bookId: 7,
+      title: "Dune",
+    });
+    const folderResult = Schema.decodeUnknownSync(ImportFolderResult)({
+      dirPath: "/tmp/ebooks",
+      dryRun: false,
+      scanned: 1,
+      imported: 1,
+      skippedDuplicates: 0,
+      failed: 0,
+      files: [folderOutcome],
+    });
+    expect(Schema.encodeSync(ImportFolderResult)(folderResult)).toEqual(
+      folderResult,
+    );
+
+    expect(
+      Schema.decodeUnknownSync(McpDeleteBookInput)({ bookId: 9 }),
+    ).toEqual({ bookId: 9 });
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpDeleteBookInput)({ bookId: -1 }),
+      ),
+    ).toBe(true);
+
+    const applyMeta = Schema.decodeUnknownSync(McpApplyMetadataInput)({
+      bookId: 5,
+      title: "  Hyperion  ",
+      coverUrl: "https://example.org/hyperion.jpg",
+    });
+    expect(applyMeta.bookId).toBe(5);
+    expect(applyMeta.title).toBe("Hyperion");
+    expect(applyMeta.downloadCover).toBe(true);
+
+    expect(
+      Schema.decodeUnknownSync(McpDeleteHighlightInput)({ highlightId: 11 }),
+    ).toEqual({ highlightId: 11 });
+    expect(
+      Schema.decodeUnknownSync(McpDeleteHighlightOutput)({
+        deleted: true,
+        highlightId: 11,
+      }),
+    ).toEqual({ deleted: true, highlightId: 11 });
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpDeleteHighlightOutput)({
+          deleted: false,
+          highlightId: 11,
+        }),
+      ),
+    ).toBe(true);
+
+    const progress = Schema.decodeUnknownSync(McpUpdateReadingProgressInput)({
+      bookId: 8,
+      format: "  epub  ",
+      locator: "  OEBPS/ch1.xhtml#0.5  ",
+      percent: 45,
+    });
+    expect(progress).toEqual({
+      bookId: 8,
+      format: "epub",
+      locator: "OEBPS/ch1.xhtml#0.5",
+      percent: 45,
+    });
+    expect(
+      Either.isLeft(
+        Schema.decodeUnknownEither(McpUpdateReadingProgressInput)({
+          bookId: 0,
+          format: "epub",
+          locator: "ch1",
+          percent: 10,
+        }),
+      ),
+    ).toBe(true);
   });
 
   test("generates JSON Schema objects for all MCP tool inputs and outputs", () => {
@@ -713,13 +843,31 @@ describe("@folio/schema MCP tool contracts", () => {
       ListBooksQuery,
       McpGetBookInput,
       McpUpdateBookInput,
+      McpDeleteBookInput,
+      McpImportBookInput,
+      McpImportFolderInput,
+      McpApplyMetadataInput,
       McpManageCollectionInput,
       MetadataSearchQuery,
       ListHighlightsQuery,
       McpSyncBookInput,
+      CreateBookInput,
+      CalibreImportRequest,
+      ImportClippingsInput,
+      McpDeleteHighlightInput,
+      UpdateDeviceProfileInput,
+      McpUpdateReadingProgressInput,
       LibraryFacets,
       McpListBooksOutput,
       Book,
+      ImportBookResponse,
+      ImportFolderResult,
+      CalibreImportPreview,
+      CalibreImportResult,
+      ImportClippingsResult,
+      McpDeleteHighlightOutput,
+      DeviceProfile,
+      ReadingProgress,
       McpListCollectionsOutput,
       Collection,
       McpSearchMetadataOutput,
