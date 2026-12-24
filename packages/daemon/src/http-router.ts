@@ -1,5 +1,6 @@
 import { Effect, Layer, ManagedRuntime, ParseResult, Schema } from "effect";
 import {
+  ApplyMetadataInput,
   BookNotFoundError,
   CollectionBooksInput,
   CollectionNotFoundError,
@@ -9,6 +10,8 @@ import {
   ErrorResponse,
   ImportBookInput,
   ListBooksQuery,
+  MetadataFetchError,
+  MetadataSearchQuery,
   StorageError,
   UpdateBookInput,
   UpdateCollectionInput,
@@ -23,6 +26,7 @@ type RouteError =
   | ValidationError
   | BookNotFoundError
   | CollectionNotFoundError
+  | MetadataFetchError
   | StorageError
   | DatabaseError;
 
@@ -149,6 +153,26 @@ function parseListBooksQuery(
   if (offset !== null) raw.offset = parseIntParam(offset);
 
   return decodeInput(ListBooksQuery, raw);
+}
+
+function parseMetadataSearchQuery(
+  searchParams: URLSearchParams,
+): Effect.Effect<MetadataSearchQuery, ValidationError> {
+  const raw: Record<string, unknown> = {};
+
+  const title = searchParams.get("title");
+  if (title !== null) raw.title = title;
+
+  const author = searchParams.get("author");
+  if (author !== null) raw.author = author;
+
+  const isbn = searchParams.get("isbn");
+  if (isbn !== null) raw.isbn = isbn;
+
+  const limit = searchParams.get("limit");
+  if (limit !== null) raw.limit = parseIntParam(limit);
+
+  return decodeInput(MetadataSearchQuery, raw);
 }
 
 function parseMultipartListField<A, I>(
@@ -321,6 +345,19 @@ export function handleRequest(
         return jsonResponse(facets, 200);
       }
 
+      if (pathname === "/api/metadata/search") {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const query = yield* parseMetadataSearchQuery(url.searchParams);
+        const candidates = yield* library.searchMetadata(query);
+        return jsonResponse(candidates, 200);
+      }
+
       if (pathname === "/api/books") {
         if (method === "GET") {
           const query = yield* parseListBooksQuery(url.searchParams);
@@ -379,6 +416,24 @@ export function handleRequest(
             "cache-control": "public, max-age=3600",
           },
         });
+      }
+
+      const applyMetadataMatch =
+        /^\/api\/books\/([^/]+)\/apply-metadata$/.exec(pathname);
+      const rawApplyBookId = applyMetadataMatch?.[1];
+      if (rawApplyBookId !== undefined) {
+        if (method !== "POST") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawApplyBookId, "book");
+        const rawBody = yield* parseJsonBody(request);
+        const input = yield* decodeInput(ApplyMetadataInput, rawBody);
+        const updated = yield* library.applyMetadata(bookId, input);
+        return jsonResponse(updated, 200);
       }
 
       const bookMatch = /^\/api\/books\/([^/]+)$/.exec(pathname);
@@ -523,6 +578,15 @@ export function handleRequest(
           errorResponse(404, err._tag, err.message, {
             collectionId: err.collectionId,
           }),
+        ),
+      MetadataFetchError: (err) =>
+        Effect.succeed(
+          errorResponse(
+            502,
+            err._tag,
+            err.message,
+            err.provider !== undefined ? { provider: err.provider } : undefined,
+          ),
         ),
       StorageError: (err) =>
         Effect.succeed(

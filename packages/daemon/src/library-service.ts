@@ -3,6 +3,7 @@ import { Context, Effect, Layer } from "effect";
 import {
   DatabaseError,
   ValidationError,
+  type ApplyMetadataInput,
   type Book,
   type BookNotFoundError,
   type Collection,
@@ -13,6 +14,9 @@ import {
   type ImportBookResponse,
   type LibraryFacets,
   type ListBooksQuery,
+  type MetadataCandidate,
+  type MetadataFetchError,
+  type MetadataSearchQuery,
   type StorageError,
   type UpdateBookInput,
   type UpdateCollectionInput,
@@ -24,6 +28,7 @@ import {
   normalizeFormatExtension,
   type CoverData,
 } from "./file-storage";
+import { MetadataFetcher } from "./metadata-fetch";
 
 export interface LibraryServiceConfig {
   readonly dataDir: string;
@@ -74,6 +79,16 @@ export interface LibraryServiceShape {
   ) => Effect.Effect<
     CoverData | null,
     BookNotFoundError | StorageError | DatabaseError
+  >;
+  readonly searchMetadata: (
+    query: MetadataSearchQuery,
+  ) => Effect.Effect<ReadonlyArray<MetadataCandidate>, MetadataFetchError>;
+  readonly applyMetadata: (
+    bookId: number,
+    input: ApplyMetadataInput,
+  ) => Effect.Effect<
+    Book,
+    BookNotFoundError | MetadataFetchError | StorageError | DatabaseError
   >;
   readonly listCollections: () => Effect.Effect<
     ReadonlyArray<Collection>,
@@ -126,7 +141,7 @@ export function makeLibraryServiceLayer(
 ): Layer.Layer<
   LibraryService,
   never,
-  LibraryRepo | FileStorage | EpubExtractor
+  LibraryRepo | FileStorage | EpubExtractor | MetadataFetcher
 > {
   return Layer.effect(
     LibraryService,
@@ -134,6 +149,7 @@ export function makeLibraryServiceLayer(
       const repo = yield* LibraryRepo;
       const storage = yield* FileStorage;
       const epubExtractor = yield* EpubExtractor;
+      const metadataFetcher = yield* MetadataFetcher;
 
       const deleteBook = (
         id: number,
@@ -156,6 +172,82 @@ export function makeLibraryServiceLayer(
             return null;
           }
           return yield* storage.readCover(book.coverPath);
+        });
+
+      const searchMetadata = (
+        query: MetadataSearchQuery,
+      ): Effect.Effect<ReadonlyArray<MetadataCandidate>, MetadataFetchError> =>
+        metadataFetcher.searchOnlineMetadata(query);
+
+      const applyMetadata = (
+        bookId: number,
+        input: ApplyMetadataInput,
+      ): Effect.Effect<
+        Book,
+        BookNotFoundError | MetadataFetchError | StorageError | DatabaseError
+      > =>
+        Effect.gen(function* () {
+          const existing = yield* repo.getBook(bookId);
+
+          const trimmedCoverUrl = input.coverUrl?.trim();
+          const shouldDownloadCover =
+            input.downloadCover &&
+            trimmedCoverUrl !== undefined &&
+            trimmedCoverUrl.length > 0;
+
+          let newCoverPath: string | undefined;
+          if (shouldDownloadCover) {
+            const downloaded =
+              yield* metadataFetcher.downloadCover(trimmedCoverUrl);
+            newCoverPath = yield* storage.storeCover({
+              bookId,
+              bytes: downloaded.bytes,
+              extension: downloaded.ext,
+            });
+          }
+
+          const updatePayload: UpdateBookInput = {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.authors !== undefined ? { authors: input.authors } : {}),
+            ...(input.series !== undefined ? { series: input.series } : {}),
+            ...(input.seriesIndex !== undefined
+              ? { seriesIndex: input.seriesIndex }
+              : {}),
+            ...(input.description !== undefined
+              ? { description: input.description }
+              : {}),
+            ...(input.publisher !== undefined
+              ? { publisher: input.publisher }
+              : {}),
+            ...(input.publishedDate !== undefined
+              ? { publishedDate: input.publishedDate }
+              : {}),
+            ...(input.language !== undefined
+              ? { language: input.language }
+              : {}),
+            ...(input.isbn !== undefined ? { isbn: input.isbn } : {}),
+            ...(input.tags !== undefined ? { tags: input.tags } : {}),
+            ...(newCoverPath !== undefined ? { coverPath: newCoverPath } : {}),
+          };
+
+          const isDistinctNewCover =
+            newCoverPath !== undefined &&
+            (existing.coverPath === null ||
+              path.resolve(existing.coverPath) !== path.resolve(newCoverPath));
+
+          const updated = yield* repo.updateBook(bookId, updatePayload).pipe(
+            Effect.onError(() =>
+              isDistinctNewCover && newCoverPath !== undefined
+                ? storage.deleteCover(newCoverPath).pipe(Effect.ignore)
+                : Effect.void,
+            ),
+          );
+
+          if (isDistinctNewCover && existing.coverPath !== null) {
+            yield* storage.deleteCover(existing.coverPath).pipe(Effect.ignore);
+          }
+
+          return updated;
         });
 
       const importBook = (
@@ -320,6 +412,8 @@ export function makeLibraryServiceLayer(
         deleteBook,
         importBook,
         getBookCover,
+        searchMetadata,
+        applyMetadata,
         listCollections: () => repo.listCollections(),
         getCollection: (id) => repo.getCollection(id),
         createCollection: (input) => repo.createCollection(input),
