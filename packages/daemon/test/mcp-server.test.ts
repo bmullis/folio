@@ -830,4 +830,105 @@ describe("Folio MCP Server", () => {
     );
     expect(facets.totalBooks).toBe(0);
   });
+
+  test("disposes ManagedRuntime when transport closes", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "folio-mcp-close-"));
+    const db = new Database(":memory:");
+    let finalizedCount = 0;
+
+    const scopedRepoLayer = Layer.scoped(
+      LibraryService,
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            finalizedCount += 1;
+          }),
+        );
+        return yield* LibraryService;
+      }),
+    ).pipe(
+      Layer.provide(
+        makeLibraryServiceLayer({
+          dataDir: tmpDir,
+          version: "0.1.0-test",
+          defaultDeviceProfile: DEFAULT_DEVICE_PROFILE,
+        }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              makeLibraryRepoFromDatabaseLayer(db),
+              makeFileStorageLayer({
+                booksDir: path.join(tmpDir, "books"),
+                coversDir: path.join(tmpDir, "covers"),
+              }),
+              EpubExtractorLive,
+              Layer.succeed(MetadataFetcher, {
+                searchOnlineMetadata: () => Effect.succeed([]),
+                downloadCover: () =>
+                  Effect.succeed({ bytes: new Uint8Array(), ext: ".jpg" }),
+              }),
+              Layer.succeed(CalibreConverter, {
+                isAvailable: () => Effect.succeed(false),
+                convert: () =>
+                  Effect.fail(
+                    new CalibreMissingError({ message: "not installed" }),
+                  ),
+              }),
+              Layer.succeed(KindleTransport, {
+                probe: (profile) =>
+                  Effect.succeed({
+                    connected: false,
+                    activeTransport: null,
+                    usbAvailable: false,
+                    sshAvailable: false,
+                    deviceName: profile.name,
+                    syncedCount: 0,
+                    calibreAvailable: false,
+                  }),
+                uploadFile: () =>
+                  Effect.succeed({ transport: "usb", remotePath: "/tmp/x" }),
+                deleteFile: () => Effect.void,
+                readClippings: () => Effect.succeed(""),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const mcpServer = createFolioMcpServer(scopedRepoLayer);
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const client = new Client({
+      name: "folio-close-test-client",
+      version: "1.0.0",
+    });
+
+    activeCleanups.push(async () => {
+      await client.close().catch(() => undefined);
+      await mcpServer.close().catch(() => undefined);
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    await Promise.all([
+      mcpServer.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    // Trigger runtime initialization via a tool call
+    parseToolJson(
+      await client.callTool({ name: "folio_get_facets", arguments: {} }),
+      LibraryFacets,
+    );
+    expect(finalizedCount).toBe(0);
+
+    // Closing the client transport should trigger server.onclose -> dispose()
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(finalizedCount).toBe(1);
+
+    // Calling close() again must be idempotent
+    await mcpServer.close();
+    expect(finalizedCount).toBe(1);
+  });
 });

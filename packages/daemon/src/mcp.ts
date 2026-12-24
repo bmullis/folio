@@ -33,14 +33,21 @@ if (import.meta.main) {
         `[folio-mcp] stdio server ready (dataDir=${running.config.dataDir})`,
       );
 
+      let shuttingDown = false;
       const shutdown = (): void => {
+        if (shuttingDown) {
+          return;
+        }
+        shuttingDown = true;
         void running.stop().finally(() => {
           process.exit(0);
         });
       };
 
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
+      process.stdin.once("end", shutdown);
+      process.stdin.once("close", shutdown);
     })
     .catch((err) => {
       console.error(

@@ -331,91 +331,116 @@ function makeToolDefinitions(): ReadonlyArray<ToolDefinition> {
           );
           const library = yield* LibraryService;
 
-          if (input.action === "create") {
-            if (input.name === undefined) {
-              return yield* Effect.fail(
-                new ValidationError({
-                  message: 'Field "name" is required for action "create"',
-                  field: "name",
-                }),
-              );
+          const requireCollectionId = (): Effect.Effect<
+            number,
+            ValidationError
+          > =>
+            input.collectionId !== undefined
+              ? Effect.succeed(input.collectionId)
+              : Effect.fail(
+                  new ValidationError({
+                    message: `Field "collectionId" is required for action "${input.action}"`,
+                    field: "collectionId",
+                  }),
+                );
+
+          const requireBookIds = (): Effect.Effect<
+            ReadonlyArray<number>,
+            ValidationError
+          > =>
+            input.bookIds !== undefined
+              ? Effect.succeed(input.bookIds)
+              : Effect.fail(
+                  new ValidationError({
+                    message: `Field "bookIds" is required for action "${input.action}"`,
+                    field: "bookIds",
+                  }),
+                );
+
+          switch (input.action) {
+            case "create": {
+              if (input.name === undefined) {
+                return yield* Effect.fail(
+                  new ValidationError({
+                    message: 'Field "name" is required for action "create"',
+                    field: "name",
+                  }),
+                );
+              }
+              const created = yield* library.createCollection({
+                name: input.name,
+                ...(input.symbolName !== undefined
+                  ? { symbolName: input.symbolName }
+                  : {}),
+              });
+              return yield* encodeToolSuccess(Collection, created);
             }
-            const created = yield* library.createCollection({
-              name: input.name,
-              ...(input.symbolName !== undefined
-                ? { symbolName: input.symbolName }
-                : {}),
-            });
-            return yield* encodeToolSuccess(Collection, created);
-          }
 
-          if (input.collectionId === undefined) {
-            return yield* Effect.fail(
-              new ValidationError({
-                message: `Field "collectionId" is required for action "${input.action}"`,
-                field: "collectionId",
-              }),
-            );
-          }
-
-          if (input.action === "rename") {
-            if (input.name === undefined && input.symbolName === undefined) {
-              return yield* Effect.fail(
-                new ValidationError({
-                  message:
-                    'At least one of "name" or "symbolName" is required for action "rename"',
-                  field: "name",
-                }),
+            case "rename": {
+              const collectionId = yield* requireCollectionId();
+              if (input.name === undefined && input.symbolName === undefined) {
+                return yield* Effect.fail(
+                  new ValidationError({
+                    message:
+                      'At least one of "name" or "symbolName" is required for action "rename"',
+                    field: "name",
+                  }),
+                );
+              }
+              const updatePayload: UpdateCollectionInput = {
+                ...(input.name !== undefined ? { name: input.name } : {}),
+                ...(input.symbolName !== undefined
+                  ? { symbolName: input.symbolName }
+                  : {}),
+              };
+              const updated = yield* library.updateCollection(
+                collectionId,
+                updatePayload,
               );
+              return yield* encodeToolSuccess(Collection, updated);
             }
-            const updatePayload: UpdateCollectionInput = {
-              ...(input.name !== undefined ? { name: input.name } : {}),
-              ...(input.symbolName !== undefined
-                ? { symbolName: input.symbolName }
-                : {}),
-            };
-            const updated = yield* library.updateCollection(
-              input.collectionId,
-              updatePayload,
-            );
-            return yield* encodeToolSuccess(Collection, updated);
-          }
 
-          if (input.action === "delete") {
-            const deleted = yield* library.deleteCollection(input.collectionId);
-            return yield* encodeToolSuccess(Collection, deleted);
-          }
+            case "delete": {
+              const collectionId = yield* requireCollectionId();
+              const deleted = yield* library.deleteCollection(collectionId);
+              return yield* encodeToolSuccess(Collection, deleted);
+            }
 
-          if (input.bookIds === undefined) {
-            return yield* Effect.fail(
-              new ValidationError({
-                message: `Field "bookIds" is required for action "${input.action}"`,
-                field: "bookIds",
-              }),
-            );
-          }
+            case "add_books": {
+              const collectionId = yield* requireCollectionId();
+              const bookIds = yield* requireBookIds();
+              const updated = yield* library.addBooksToCollection(
+                collectionId,
+                bookIds,
+              );
+              return yield* encodeToolSuccess(Collection, updated);
+            }
 
-          if (input.action === "add_books") {
-            const updated = yield* library.addBooksToCollection(
-              input.collectionId,
-              input.bookIds,
-            );
-            return yield* encodeToolSuccess(Collection, updated);
-          }
+            case "remove_books": {
+              const collectionId = yield* requireCollectionId();
+              const bookIds = yield* requireBookIds();
+              const updated = yield* library.removeBooksFromCollection(
+                collectionId,
+                bookIds,
+              );
+              return yield* encodeToolSuccess(Collection, updated);
+            }
 
-          if (input.action === "remove_books") {
-            const updated = yield* library.removeBooksFromCollection(
-              input.collectionId,
-              input.bookIds,
-            );
-            return yield* encodeToolSuccess(Collection, updated);
-          }
+            case "reorder_books": {
+              const collectionId = yield* requireCollectionId();
+              const bookIds = yield* requireBookIds();
+              const reordered = yield* library.setCollectionBooks(
+                collectionId,
+                bookIds,
+              );
+              return yield* encodeToolSuccess(Collection, reordered);
+            }
 
-          const reordered = yield* library.setCollectionBooks(
-            input.collectionId,
-            input.bookIds,
-          );
-          return yield* encodeToolSuccess(Collection, reordered);
+            default: {
+              const exhaustiveCheck: never = input.action;
+              return exhaustiveCheck;
+            }
+          }
         }),
     },
     {
@@ -676,6 +701,10 @@ export function createFolioMcpServer<E>(
     }
     disposed = true;
     await runtime.dispose();
+  };
+
+  server.onclose = () => {
+    void dispose();
   };
 
   const close = async (): Promise<void> => {

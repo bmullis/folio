@@ -1,12 +1,11 @@
 import { Schema } from "effect";
+import { UpdateBookInput } from "./api";
 import {
   Book,
   Collection,
   Highlight,
   MetadataCandidate,
   NonNegativeInt,
-  Rating,
-  ReadingStatus,
   TransportPreference,
 } from "./domain";
 
@@ -30,30 +29,7 @@ export type McpGetBookInput = typeof McpGetBookInput.Type;
 
 export const McpUpdateBookInput = Schema.Struct({
   bookId: PositiveInt,
-  title: Schema.optionalWith(NonEmptyTrimmedString, { exact: true }),
-  authors: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
-  series: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
-  seriesIndex: Schema.optionalWith(Schema.NullOr(Schema.Number), {
-    exact: true,
-  }),
-  description: Schema.optionalWith(Schema.NullOr(Schema.String), {
-    exact: true,
-  }),
-  publisher: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
-  publishedDate: Schema.optionalWith(Schema.NullOr(Schema.String), {
-    exact: true,
-  }),
-  language: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
-  isbn: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
-  rating: Schema.optionalWith(Schema.NullOr(Rating), { exact: true }),
-  readingStatus: Schema.optionalWith(ReadingStatus, { exact: true }),
-  coverPath: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
-  tags: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
-  addTags: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
-  removeTags: Schema.optionalWith(Schema.Array(Schema.String), { exact: true }),
-  collectionIds: Schema.optionalWith(Schema.Array(PositiveInt), {
-    exact: true,
-  }),
+  ...UpdateBookInput.fields,
 });
 export type McpUpdateBookInput = typeof McpUpdateBookInput.Type;
 
