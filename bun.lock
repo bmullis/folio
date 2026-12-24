@@ -9,6 +9,7 @@
       "name": "desktop",
       "dependencies": {
         "@folio/schema": "workspace:*",
+        "effect": "^3.14.0",
         "nitro-links": "0.6.1",
         "nitro-networking": "0.6.1",
         "nitro-ui-cli": "0.6.1",
