@@ -258,7 +258,7 @@ function makeMetadataFetcher(
       }
 
       const params = new URLSearchParams({
-        q: parts.join("+"),
+        q: parts.join(" "),
         maxResults: String(query.limit),
       });
       const url = `https://www.googleapis.com/books/v1/volumes?${params.toString()}`;
@@ -386,7 +386,15 @@ function makeMetadataFetcher(
           }),
       });
 
+      const cancelBody = (): Effect.Effect<void> =>
+        Effect.promise(() =>
+          response.body !== null
+            ? response.body.cancel().catch(() => undefined)
+            : Promise.resolve(),
+        );
+
       if (!response.ok) {
+        yield* cancelBody();
         return yield* Effect.fail(
           new MetadataFetchError({
             message: `Failed to download cover (HTTP ${response.status}): ${coverUrl}`,
@@ -398,6 +406,7 @@ function makeMetadataFetcher(
       if (contentLengthHeader !== null) {
         const declaredSize = Number(contentLengthHeader);
         if (Number.isFinite(declaredSize) && declaredSize > maxCoverBytes) {
+          yield* cancelBody();
           return yield* Effect.fail(
             new MetadataFetchError({
               message: `Cover image exceeds maximum size of ${maxCoverBytes} bytes`,
@@ -406,15 +415,7 @@ function makeMetadataFetcher(
         }
       }
 
-      const bytes = yield* Effect.tryPromise({
-        try: async () => new Uint8Array(await response.arrayBuffer()),
-        catch: (cause) =>
-          new MetadataFetchError({
-            message: `Failed to read cover response body: ${cause instanceof Error ? cause.message : String(cause)}`,
-          }),
-      });
-
-      if (bytes.byteLength === 0) {
+      if (response.body === null) {
         return yield* Effect.fail(
           new MetadataFetchError({
             message: `Downloaded cover image is empty: ${coverUrl}`,
@@ -422,10 +423,50 @@ function makeMetadataFetcher(
         );
       }
 
-      if (bytes.byteLength > maxCoverBytes) {
+      const bodyStream = response.body;
+      const bytes = yield* Effect.tryPromise({
+        try: async () => {
+          const reader = bodyStream.getReader();
+          const chunks: Uint8Array[] = [];
+          let totalBytes = 0;
+
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              totalBytes += value.byteLength;
+              if (totalBytes > maxCoverBytes) {
+                await reader.cancel().catch(() => undefined);
+                throw new MetadataFetchError({
+                  message: `Cover image exceeds maximum size of ${maxCoverBytes} bytes`,
+                });
+              }
+              chunks.push(value);
+            }
+          } finally {
+            reader.releaseLock();
+          }
+
+          const merged = new Uint8Array(totalBytes);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          return merged;
+        },
+        catch: (cause) =>
+          cause instanceof MetadataFetchError
+            ? cause
+            : new MetadataFetchError({
+                message: `Failed to read cover response body: ${cause instanceof Error ? cause.message : String(cause)}`,
+              }),
+      });
+
+      if (bytes.byteLength === 0) {
         return yield* Effect.fail(
           new MetadataFetchError({
-            message: `Cover image exceeds maximum size of ${maxCoverBytes} bytes`,
+            message: `Downloaded cover image is empty: ${coverUrl}`,
           }),
         );
       }

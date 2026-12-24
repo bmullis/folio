@@ -199,6 +199,14 @@ describe("Online metadata & Cover enrichment", () => {
     );
 
     expect(requestedUrls).toHaveLength(2);
+    const gbUrl = requestedUrls.find((u) =>
+      u.startsWith("https://www.googleapis.com/books/v1/volumes"),
+    );
+    expect(gbUrl).toBeDefined();
+    expect(gbUrl).not.toContain("%2B");
+    expect(new URL(gbUrl ?? "").searchParams.get("q")).toBe(
+      "intitle:Dune inauthor:Frank Herbert",
+    );
     expect(candidates).toHaveLength(2);
 
     const gb = candidates.find((c) => c.source === "googlebooks");
@@ -480,6 +488,78 @@ describe("Online metadata & Cover enrichment", () => {
     expect(new Uint8Array(await coverRes2.arrayBuffer())).toEqual(TINY_JPG);
   });
 
+  test("POST /api/books/:id/apply-metadata replaces same-extension (.jpg -> .jpg) Cover without deleting the new file", async () => {
+    const firstJpg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+      0x11, 0x22, 0xff, 0xd9,
+    ]);
+    const secondJpg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+      0xaa, 0xbb, 0xcc, 0xdd, 0xff, 0xd9,
+    ]);
+
+    const fakeFetch = makeFakeFetch(async (url) => {
+      if (url === "https://covers.example.com/first.jpg") {
+        return new Response(Buffer.from(firstJpg), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      if (url === "https://covers.example.com/second.jpg") {
+        return new Response(Buffer.from(secondJpg), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const ctx = makeTestContext(
+      makeMetadataFetcherLayer({ fetchFn: fakeFetch }),
+    );
+    const book = await createBookViaHttp(ctx.router, { title: "Same Ext" });
+
+    const firstApply = await ctx.router.handle(
+      new Request(
+        `http://127.0.0.1:4747/api/books/${book.id}/apply-metadata`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            coverUrl: "https://covers.example.com/first.jpg",
+          }),
+        },
+      ),
+    );
+    expect(firstApply.status).toBe(200);
+    const expectedPath = path.join(ctx.coversDir, `book-${book.id}.jpg`);
+    expect(fs.existsSync(expectedPath)).toBe(true);
+
+    const secondApply = await ctx.router.handle(
+      new Request(
+        `http://127.0.0.1:4747/api/books/${book.id}/apply-metadata`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            coverUrl: "https://covers.example.com/second.jpg",
+          }),
+        },
+      ),
+    );
+    expect(secondApply.status).toBe(200);
+    const updated = Schema.decodeUnknownSync(Book)(await secondApply.json());
+    expect(updated.coverPath).toBe(expectedPath);
+    expect(fs.existsSync(expectedPath)).toBe(true);
+
+    const coverRes = await ctx.router.handle(
+      new Request(`http://127.0.0.1:4747/api/books/${book.id}/cover`),
+    );
+    expect(coverRes.status).toBe(200);
+    expect(coverRes.headers.get("content-type")).toBe("image/jpeg");
+    expect(new Uint8Array(await coverRes.arrayBuffer())).toEqual(secondJpg);
+  });
+
   test("POST /api/books/:id/apply-metadata respects downloadCover: false", async () => {
     let downloadCalled = false;
     const fakeFetcher: MetadataFetcherShape = {
@@ -597,6 +677,59 @@ describe("Online metadata & Cover enrichment", () => {
     expect(
       Schema.decodeUnknownSync(ErrorResponse)(await bigBodyRes.json()).error,
     ).toBe("MetadataFetchError");
+  });
+
+  test("downloadCover aborts mid-stream when ReadableStream exceeds maxCoverBytes without Content-Length", async () => {
+    let chunksPulled = 0;
+    let streamCancelled = false;
+
+    const fakeFetch = makeFakeFetch(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled += 1;
+          // Each chunk is 400 bytes; 3rd chunk reaches 1200 > 1024 cap
+          if (chunksPulled <= 10) {
+            controller.enqueue(new Uint8Array(400).fill(chunksPulled));
+          } else {
+            controller.close();
+          }
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      });
+    });
+
+    const ctx = makeTestContext(
+      makeMetadataFetcherLayer({
+        fetchFn: fakeFetch,
+        maxCoverBytes: 1024,
+      }),
+    );
+    const book = await createBookViaHttp(ctx.router, { title: "Stream Cap" });
+
+    const res = await ctx.router.handle(
+      new Request(
+        `http://127.0.0.1:4747/api/books/${book.id}/apply-metadata`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            coverUrl: "https://covers.example.com/streaming-huge.jpg",
+          }),
+        },
+      ),
+    );
+    expect(res.status).toBe(502);
+    const err = Schema.decodeUnknownSync(ErrorResponse)(await res.json());
+    expect(err.error).toBe("MetadataFetchError");
+    expect(err.message).toContain("exceeds maximum size");
+    expect(streamCancelled).toBe(true);
+    expect(chunksPulled).toBeLessThan(10);
   });
 
   test("returns structured 400, 404, 405, and 502 errors on metadata endpoints", async () => {
