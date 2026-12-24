@@ -4,11 +4,11 @@
 
 **Blocked by:** 02: Library CRUD, FTS5 search, and HTTP daemon health + Books API
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `FileStorage` Effect service copies imported Book Formats into the managed Library directory, computes SHA-256 hashes, saves Covers, and deletes Book directories cleanly
-- [ ] `EpubExtractor` Effect service extracts bibliographic metadata and Cover bytes from EPUB files without requiring Calibre, falling back cleanly to filename parsing for non-EPUB or malformed files
-- [ ] `POST /api/books/import` imports a local file or upload, deduplicates identical SHA-256 Book Formats, creates or updates the Book record, and stores any extracted Cover
-- [ ] `GET /api/books/:id/cover` serves the Book's Cover image with proper content-type headers (or 404 if absent)
-- [ ] Deleting a Book via `DELETE /api/books/:id` removes its managed Book Format files and Cover from disk
-- [ ] Behavior tests cover real minimal EPUB ZIP/OPF fixtures, non-EPUB fallback, duplicate import handling, Cover serving, and deletion cleanup using temp-dir storage
+- [x] `FileStorage` Effect service copies imported Book Formats into the managed Library directory, computes SHA-256 hashes, saves Covers, and deletes Book directories cleanly
+- [x] `EpubExtractor` Effect service extracts bibliographic metadata and Cover bytes from EPUB files without requiring Calibre, falling back cleanly to filename parsing for non-EPUB or malformed files
+- [x] `POST /api/books/import` imports a local file or upload, deduplicates identical SHA-256 Book Formats, creates or updates the Book record, and stores any extracted Cover
+- [x] `GET /api/books/:id/cover` serves the Book's Cover image with proper content-type headers (or 404 if absent)
+- [x] Deleting a Book via `DELETE /api/books/:id` removes its managed Book Format files and Cover from disk
+- [x] Behavior tests cover real minimal EPUB ZIP/OPF fixtures, non-EPUB fallback, duplicate import handling, Cover serving, and deletion cleanup using temp-dir storage

@@ -6,6 +6,8 @@ import {
   type FolioConfig,
 } from "./config";
 import { makeLibraryRepoLayer } from "./db";
+import { EpubExtractorLive } from "./epub";
+import { makeFileStorageLayer } from "./file-storage";
 import { createRouter, type HttpRouter } from "./http-router";
 import { makeLibraryServiceLayer } from "./library-service";
 
@@ -24,11 +26,17 @@ export function startDaemon(
     resolveCalibreBinary("ebook-convert", config.calibreBinDir) !== null;
 
   const repoLayer = makeLibraryRepoLayer(config.dbPath);
+  const storageLayer = makeFileStorageLayer({
+    booksDir: config.booksDir,
+    coversDir: config.coversDir,
+  });
   const serviceLayer = makeLibraryServiceLayer({
     dataDir: config.dataDir,
     version: packageJson.version,
     calibreAvailable,
-  }).pipe(Layer.provide(repoLayer));
+  }).pipe(
+    Layer.provide(Layer.mergeAll(repoLayer, storageLayer, EpubExtractorLive)),
+  );
 
   const router = createRouter(serviceLayer);
 

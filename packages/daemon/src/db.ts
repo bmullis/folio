@@ -281,6 +281,14 @@ function applyPragmasAndMigrations(db: Database): void {
   db.run(MIGRATIONS_SQL);
 }
 
+export interface UpsertBookFormatInput {
+  readonly bookId: number;
+  readonly format: string;
+  readonly filePath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string | null;
+}
+
 export interface LibraryRepoShape {
   readonly runMigrations: () => Effect.Effect<void, DatabaseError>;
   readonly countBooks: () => Effect.Effect<number, DatabaseError>;
@@ -338,6 +346,12 @@ export interface LibraryRepoShape {
     Collection,
     CollectionNotFoundError | BookNotFoundError | DatabaseError
   >;
+  readonly findFormatBySha256: (
+    sha256: string,
+  ) => Effect.Effect<BookFormat | null, DatabaseError>;
+  readonly upsertFormat: (
+    input: UpsertBookFormatInput,
+  ) => Effect.Effect<BookFormat, DatabaseError>;
   readonly getFacets: () => Effect.Effect<LibraryFacets, DatabaseError>;
 }
 
@@ -1523,6 +1537,84 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       );
     });
 
+  const decodeBookFormatRow = (
+    raw: unknown,
+    operation: string,
+  ): Effect.Effect<BookFormat, DatabaseError> =>
+    Effect.gen(function* () {
+      const row = yield* decodeUnknown(BookFormatRowSchema, raw, operation);
+      return yield* decodeUnknown(
+        BookFormat,
+        {
+          id: row.id,
+          bookId: row.book_id,
+          format: row.format,
+          filePath: row.file_path,
+          sizeBytes: row.size_bytes,
+          sha256: row.sha256,
+          createdAt: row.created_at,
+        },
+        `${operation}.entity`,
+      );
+    });
+
+  const findFormatBySha256 = (
+    sha256: string,
+  ): Effect.Effect<BookFormat | null, DatabaseError> =>
+    Effect.gen(function* () {
+      const raw = yield* tryDb("findFormatBySha256", () =>
+        db
+          .query(
+            "SELECT id, book_id, format, file_path, size_bytes, sha256, created_at FROM book_formats WHERE sha256 = ? LIMIT 1",
+          )
+          .get(sha256),
+      );
+      if (raw === null || raw === undefined) {
+        return null;
+      }
+      return yield* decodeBookFormatRow(raw, "findFormatBySha256.decode");
+    });
+
+  const upsertFormat = (
+    input: UpsertBookFormatInput,
+  ): Effect.Effect<BookFormat, DatabaseError> =>
+    withTransaction(
+      "upsertFormat",
+      Effect.gen(function* () {
+        const now = new Date().toISOString();
+        const normalizedFormat = input.format.trim().toLowerCase();
+
+        yield* tryDb("upsertFormat.insert", () => {
+          db.run(
+            `INSERT INTO book_formats (book_id, format, file_path, size_bytes, sha256, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(book_id, format) DO UPDATE SET
+               file_path = excluded.file_path,
+               size_bytes = excluded.size_bytes,
+               sha256 = excluded.sha256`,
+            [
+              input.bookId,
+              normalizedFormat,
+              input.filePath,
+              input.sizeBytes,
+              input.sha256,
+              now,
+            ],
+          );
+        });
+
+        const raw = yield* tryDb("upsertFormat.select", () =>
+          db
+            .query(
+              "SELECT id, book_id, format, file_path, size_bytes, sha256, created_at FROM book_formats WHERE book_id = ? AND format = ?",
+            )
+            .get(input.bookId, normalizedFormat),
+        );
+
+        return yield* decodeBookFormatRow(raw, "upsertFormat.decode");
+      }),
+    );
+
   const runMigrations = (): Effect.Effect<void, DatabaseError> =>
     tryDb("runMigrations", () => {
       applyPragmasAndMigrations(db);
@@ -1544,6 +1636,8 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     addBooksToCollection,
     removeBooksFromCollection,
     setCollectionBooks,
+    findFormatBySha256,
+    upsertFormat,
     getFacets,
   };
 }

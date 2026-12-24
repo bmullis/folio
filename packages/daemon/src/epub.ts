@@ -1,33 +1,57 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { unzipSync, strFromU8 } from "fflate";
+import { Context, Effect, Layer } from "effect";
+import { strFromU8, unzipSync } from "fflate";
 
 export interface ExtractedBookMetadata {
-  title: string;
-  authors: string[];
-  series?: string;
-  seriesIndex?: number;
-  description?: string;
-  publisher?: string;
-  publishedDate?: string;
-  language?: string;
-  isbn?: string;
-  tags: string[];
-  coverBytes?: Uint8Array;
-  coverExt?: string;
+  readonly title: string;
+  readonly authors: ReadonlyArray<string>;
+  readonly series?: string;
+  readonly seriesIndex?: number;
+  readonly description?: string;
+  readonly publisher?: string;
+  readonly publishedDate?: string;
+  readonly language?: string;
+  readonly isbn?: string;
+  readonly tags: ReadonlyArray<string>;
+  readonly coverBytes?: Uint8Array;
+  readonly coverExt?: string;
 }
+
+export interface EpubExtractorShape {
+  readonly extractFromBytes: (
+    bytes: Uint8Array,
+    fileName: string,
+  ) => Effect.Effect<ExtractedBookMetadata>;
+  readonly extractFromFile: (
+    filePath: string,
+  ) => Effect.Effect<ExtractedBookMetadata>;
+}
+
+export class EpubExtractor extends Context.Tag("@folio/daemon/EpubExtractor")<
+  EpubExtractor,
+  EpubExtractorShape
+>() {}
 
 function decodeXmlEntities(input: string): string {
   return input
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function safeDecodeUriComponent(input: string): string {
+  try {
+    return decodeURIComponent(input);
+  } catch {
+    return input;
+  }
 }
 
 function matchAllTagContents(xml: string, localName: string): string[] {
@@ -44,7 +68,7 @@ function matchAllTagContents(xml: string, localName: string): string[] {
   return out;
 }
 
-function extractIsbn(identifiers: string[]): string | undefined {
+function extractIsbn(identifiers: ReadonlyArray<string>): string | undefined {
   for (const raw of identifiers) {
     const digits = raw.replace(/[^0-9Xx]/g, "");
     if (digits.length === 13 || digits.length === 10) {
@@ -63,53 +87,75 @@ function parseMetaTags(opfXml: string): Map<string, string> {
     const inner = decodeXmlEntities(m[2] ?? "");
     const nameMatch = attrs.match(/\b(?:name|property)=["']([^"']+)["']/i);
     const contentMatch = attrs.match(/\bcontent=["']([^"']+)["']/i);
-    if (nameMatch?.[1]) {
-      const val = contentMatch?.[1] ?? inner;
-      if (val) meta.set(nameMatch[1].toLowerCase(), val);
+    const name = nameMatch?.[1];
+    if (name !== undefined && name.length > 0) {
+      const contentAttr = contentMatch?.[1];
+      const val =
+        contentAttr !== undefined ? decodeXmlEntities(contentAttr) : inner;
+      if (val) meta.set(name.toLowerCase(), val);
     }
   }
   return meta;
 }
 
-function findCoverHref(opfXml: string, meta: Map<string, string>): string | null {
+interface CoverItemMatch {
+  readonly href: string;
+  readonly mediaType: string;
+}
+
+function extFromMediaType(mediaType: string): string | undefined {
+  const lower = mediaType.toLowerCase();
+  if (lower === "image/png") return ".png";
+  if (lower === "image/jpeg" || lower === "image/jpg") return ".jpg";
+  if (lower === "image/webp") return ".webp";
+  if (lower === "image/gif") return ".gif";
+  return undefined;
+}
+
+function findCoverItem(
+  opfXml: string,
+  meta: Map<string, string>,
+): CoverItemMatch | null {
   const coverId = meta.get("cover");
   const itemRe = /<item\b([^>]+)\/?>/gi;
   let m: RegExpExecArray | null;
-  let fallbackHref: string | null = null;
+  let fallback: CoverItemMatch | null = null;
 
   while ((m = itemRe.exec(opfXml)) !== null) {
     const attrs = m[1] ?? "";
     const id = attrs.match(/\bid=["']([^"']+)["']/i)?.[1];
     const href = attrs.match(/\bhref=["']([^"']+)["']/i)?.[1];
     const props = attrs.match(/\bproperties=["']([^"']+)["']/i)?.[1] ?? "";
-    const media = attrs.match(/\bmedia-type=["']([^"']+)["']/i)?.[1] ?? "";
+    const mediaType = attrs.match(/\bmedia-type=["']([^"']+)["']/i)?.[1] ?? "";
 
     if (!href) continue;
+    const decodedHref = safeDecodeUriComponent(href);
     if (props.split(/\s+/).includes("cover-image")) {
-      return decodeURIComponent(href);
+      return { href: decodedHref, mediaType };
     }
-    if (coverId && id === coverId && media.startsWith("image/")) {
-      return decodeURIComponent(href);
+    if (coverId && id === coverId && mediaType.startsWith("image/")) {
+      return { href: decodedHref, mediaType };
     }
     if (
-      !fallbackHref &&
-      media.startsWith("image/") &&
+      fallback === null &&
+      mediaType.startsWith("image/") &&
       /cover/i.test(`${id ?? ""} ${href}`)
     ) {
-      fallbackHref = decodeURIComponent(href);
+      fallback = { href: decodedHref, mediaType };
     }
   }
 
-  return fallbackHref;
+  return fallback;
 }
 
-function fallbackFromFilename(filePath: string): ExtractedBookMetadata {
-  const base = path.basename(filePath, path.extname(filePath));
+export function fallbackFromFilename(fileName: string): ExtractedBookMetadata {
+  const base = path.basename(fileName, path.extname(fileName));
   const dashSplit = base.split(/\s+-\s+/);
-  if (dashSplit.length >= 2) {
+  const firstSegment = dashSplit[0];
+  if (dashSplit.length >= 2 && firstSegment !== undefined) {
     return {
       title: dashSplit.slice(1).join(" - ").trim() || base,
-      authors: [dashSplit[0]!.trim() || "Unknown"],
+      authors: [firstSegment.trim() || "Unknown"],
       tags: [],
     };
   }
@@ -120,34 +166,37 @@ function fallbackFromFilename(filePath: string): ExtractedBookMetadata {
   };
 }
 
-export async function extractBookMetadata(
-  filePath: string,
-): Promise<ExtractedBookMetadata> {
-  const ext = path.extname(filePath).toLowerCase();
+export function extractBookMetadataFromBytes(
+  bytes: Uint8Array,
+  fileName: string,
+): ExtractedBookMetadata {
+  const ext = path.extname(fileName).toLowerCase();
   if (ext !== ".epub") {
-    return fallbackFromFilename(filePath);
+    return fallbackFromFilename(fileName);
   }
 
   try {
-    const buf = new Uint8Array(await fs.readFile(filePath));
-    const files = unzipSync(buf);
+    const files = unzipSync(bytes);
 
     const containerBytes = files["META-INF/container.xml"];
     let opfPath: string | null = null;
-    if (containerBytes) {
+    if (containerBytes !== undefined) {
       const containerXml = strFromU8(containerBytes);
       opfPath =
         containerXml.match(/full-path=["']([^"']+)["']/i)?.[1] ?? null;
     }
-    if (!opfPath) {
+    if (opfPath === null) {
       opfPath =
-        Object.keys(files).find((k) => k.toLowerCase().endsWith(".opf")) ?? null;
-    }
-    if (!opfPath || !files[opfPath]) {
-      return fallbackFromFilename(filePath);
+        Object.keys(files).find((k) => k.toLowerCase().endsWith(".opf")) ??
+        null;
     }
 
-    const opfXml = strFromU8(files[opfPath]!);
+    const opfBytes = opfPath !== null ? files[opfPath] : undefined;
+    if (opfPath === null || opfBytes === undefined) {
+      return fallbackFromFilename(fileName);
+    }
+
+    const opfXml = strFromU8(opfBytes);
     const meta = parseMetaTags(opfXml);
 
     const titles = matchAllTagContents(opfXml, "title");
@@ -163,49 +212,92 @@ export async function extractBookMetadata(
       meta.get("calibre:series") ?? meta.get("belongs-to-collection");
     const seriesIndexRaw =
       meta.get("calibre:series_index") ?? meta.get("group-position");
-    const seriesIndex = seriesIndexRaw
-      ? Number.parseFloat(seriesIndexRaw)
-      : undefined;
+    const seriesIndex =
+      seriesIndexRaw !== undefined
+        ? Number.parseFloat(seriesIndexRaw)
+        : undefined;
 
     let coverBytes: Uint8Array | undefined;
     let coverExt: string | undefined;
-    const coverHref = findCoverHref(opfXml, meta);
-    if (coverHref) {
+    const coverItem = findCoverItem(opfXml, meta);
+    if (coverItem !== null) {
       const opfDir = path.posix.dirname(opfPath);
       const resolved =
         opfDir === "."
-          ? path.posix.normalize(coverHref)
-          : path.posix.normalize(path.posix.join(opfDir, coverHref));
+          ? path.posix.normalize(coverItem.href)
+          : path.posix.normalize(path.posix.join(opfDir, coverItem.href));
       const matchedBytes =
         files[resolved] ??
-        files[coverHref] ??
+        files[coverItem.href] ??
         Object.entries(files).find(
           ([k]) => k.toLowerCase() === resolved.toLowerCase(),
         )?.[1];
-      if (matchedBytes) {
+      if (matchedBytes !== undefined) {
         coverBytes = matchedBytes;
-        coverExt = path.posix.extname(resolved).toLowerCase() || ".jpg";
+        const resolvedExt = path.posix.extname(resolved).toLowerCase();
+        coverExt =
+          resolvedExt.length > 0
+            ? resolvedExt
+            : (extFromMediaType(coverItem.mediaType) ?? ".jpg");
       }
     }
 
     const isbn = extractIsbn(identifiers);
+    const firstTitle = titles[0];
+    const firstDescription = descriptions[0];
+    const firstPublisher = publishers[0];
+    const firstDate = dates[0];
+    const firstLanguage = languages[0];
+
     return {
-      title: titles[0] || fallbackFromFilename(filePath).title,
-      authors: creators.length ? creators : ["Unknown"],
-      ...(series ? { series } : {}),
+      title:
+        firstTitle !== undefined && firstTitle.length > 0
+          ? firstTitle
+          : fallbackFromFilename(fileName).title,
+      authors: creators.length > 0 ? creators : ["Unknown"],
+      ...(series !== undefined && series.length > 0 ? { series } : {}),
       ...(seriesIndex !== undefined && Number.isFinite(seriesIndex)
         ? { seriesIndex }
         : {}),
-      ...(descriptions[0] ? { description: descriptions[0] } : {}),
-      ...(publishers[0] ? { publisher: publishers[0] } : {}),
-      ...(dates[0] ? { publishedDate: dates[0] } : {}),
-      ...(languages[0] ? { language: languages[0] } : {}),
+      ...(firstDescription !== undefined && firstDescription.length > 0
+        ? { description: firstDescription }
+        : {}),
+      ...(firstPublisher !== undefined && firstPublisher.length > 0
+        ? { publisher: firstPublisher }
+        : {}),
+      ...(firstDate !== undefined && firstDate.length > 0
+        ? { publishedDate: firstDate }
+        : {}),
+      ...(firstLanguage !== undefined && firstLanguage.length > 0
+        ? { language: firstLanguage }
+        : {}),
       ...(isbn !== undefined ? { isbn } : {}),
       tags: Array.from(new Set(subjects)).slice(0, 12),
       ...(coverBytes !== undefined ? { coverBytes } : {}),
       ...(coverExt !== undefined ? { coverExt } : {}),
     };
   } catch {
-    return fallbackFromFilename(filePath);
+    return fallbackFromFilename(fileName);
   }
 }
+
+export const EpubExtractorLive: Layer.Layer<EpubExtractor> = Layer.succeed(
+  EpubExtractor,
+  {
+    extractFromBytes: (bytes, fileName) =>
+      Effect.sync(() => extractBookMetadataFromBytes(bytes, fileName)),
+    extractFromFile: (filePath) =>
+      Effect.tryPromise({
+        try: async () => {
+          const buf = await fs.readFile(filePath);
+          const bytes = new Uint8Array(
+            buf.buffer,
+            buf.byteOffset,
+            buf.byteLength,
+          );
+          return extractBookMetadataFromBytes(bytes, filePath);
+        },
+        catch: () => fallbackFromFilename(filePath),
+      }).pipe(Effect.catchAll((fallback) => Effect.succeed(fallback))),
+  },
+);

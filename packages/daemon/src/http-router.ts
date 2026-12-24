@@ -7,17 +7,23 @@ import {
   CreateCollectionInput,
   DatabaseError,
   ErrorResponse,
+  ImportBookInput,
   ListBooksQuery,
+  StorageError,
   UpdateBookInput,
   UpdateCollectionInput,
   ValidationError,
 } from "@folio/schema";
-import { LibraryService } from "./library-service";
+import {
+  LibraryService,
+  type ImportBookServiceInput,
+} from "./library-service";
 
 type RouteError =
   | ValidationError
   | BookNotFoundError
   | CollectionNotFoundError
+  | StorageError
   | DatabaseError;
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -145,6 +151,142 @@ function parseListBooksQuery(
   return decodeInput(ListBooksQuery, raw);
 }
 
+function parseMultipartListField<A, I>(
+  entries: ReadonlyArray<FormDataEntryValue>,
+  field: string,
+  schema: Schema.Schema<ReadonlyArray<A>, ReadonlyArray<I>>,
+  parseToken: (token: string) => unknown,
+): Effect.Effect<ReadonlyArray<A> | undefined, ValidationError> {
+  if (entries.length === 0) {
+    return Effect.succeed(undefined);
+  }
+  const collected: unknown[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") {
+      return Effect.fail(
+        new ValidationError({
+          message: `Multipart field '${field}' must be text`,
+          field,
+        }),
+      );
+    }
+    const trimmed = entry.trim();
+    if (trimmed.length === 0) continue;
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (!Array.isArray(parsed)) {
+          return Effect.fail(
+            new ValidationError({
+              message: `Multipart field '${field}' JSON must be an array`,
+              field,
+            }),
+          );
+        }
+        collected.push(...parsed);
+      } catch {
+        return Effect.fail(
+          new ValidationError({
+            message: `Multipart field '${field}' contains invalid JSON`,
+            field,
+          }),
+        );
+      }
+    } else {
+      for (const part of trimmed.split(",")) {
+        const clean = part.trim();
+        if (clean.length > 0) collected.push(parseToken(clean));
+      }
+    }
+  }
+  return decodeInput(schema, collected);
+}
+
+function parseMultipartTags(
+  entries: ReadonlyArray<FormDataEntryValue>,
+): Effect.Effect<ReadonlyArray<string> | undefined, ValidationError> {
+  return parseMultipartListField(
+    entries,
+    "tags",
+    Schema.Array(Schema.String),
+    (token) => token,
+  );
+}
+
+function parseMultipartCollectionIds(
+  entries: ReadonlyArray<FormDataEntryValue>,
+): Effect.Effect<ReadonlyArray<number> | undefined, ValidationError> {
+  return parseMultipartListField(
+    entries,
+    "collectionIds",
+    Schema.Array(Schema.Int),
+    parseIntParam,
+  );
+}
+
+function parseImportRequest(
+  request: Request,
+): Effect.Effect<ImportBookServiceInput, ValidationError> {
+  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+
+  if (contentType.includes("multipart/form-data")) {
+    return Effect.gen(function* () {
+      const formData = yield* Effect.tryPromise({
+        try: () => request.formData(),
+        catch: () =>
+          new ValidationError({
+            message: "Request body must be valid multipart/form-data",
+          }),
+      });
+
+      const fileEntry = formData.get("file");
+      if (!(fileEntry instanceof File)) {
+        return yield* Effect.fail(
+          new ValidationError({
+            message: 'Multipart form must include a "file" field',
+            field: "file",
+          }),
+        );
+      }
+
+      const bytes = yield* Effect.tryPromise({
+        try: async () => new Uint8Array(await fileEntry.arrayBuffer()),
+        catch: () =>
+          new ValidationError({
+            message: "Failed to read uploaded file bytes",
+            field: "file",
+          }),
+      });
+
+      const tags = yield* parseMultipartTags(formData.getAll("tags"));
+      const collectionIds = yield* parseMultipartCollectionIds(
+        formData.getAll("collectionIds"),
+      );
+
+      return {
+        kind: "bytes",
+        fileName: fileEntry.name,
+        bytes,
+        ...(tags !== undefined ? { tags } : {}),
+        ...(collectionIds !== undefined ? { collectionIds } : {}),
+      };
+    });
+  }
+
+  return Effect.gen(function* () {
+    const rawBody = yield* parseJsonBody(request);
+    const input = yield* decodeInput(ImportBookInput, rawBody);
+    return {
+      kind: "filePath",
+      filePath: input.filePath,
+      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+      ...(input.collectionIds !== undefined
+        ? { collectionIds: input.collectionIds }
+        : {}),
+    };
+  });
+}
+
 export function handleRequest(
   request: Request,
 ): Effect.Effect<Response, never, LibraryService> {
@@ -196,6 +338,47 @@ export function handleRequest(
           "MethodNotAllowedError",
           `Method ${method} not allowed on ${pathname}`,
         );
+      }
+
+      if (pathname === "/api/books/import") {
+        if (method !== "POST") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const importInput = yield* parseImportRequest(request);
+        const result = yield* library.importBook(importInput);
+        return jsonResponse(result, result.deduplicated ? 200 : 201);
+      }
+
+      const coverMatch = /^\/api\/books\/([^/]+)\/cover$/.exec(pathname);
+      const rawCoverBookId = coverMatch?.[1];
+      if (rawCoverBookId !== undefined) {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+        const bookId = yield* parsePositiveIntId(rawCoverBookId, "book");
+        const cover = yield* library.getBookCover(bookId);
+        if (cover === null) {
+          return errorResponse(
+            404,
+            "NotFoundError",
+            `Cover for book ${bookId} not found`,
+          );
+        }
+        return new Response(Buffer.from(cover.bytes), {
+          status: 200,
+          headers: {
+            "content-type": cover.contentType,
+            "cache-control": "public, max-age=3600",
+          },
+        });
       }
 
       const bookMatch = /^\/api\/books\/([^/]+)$/.exec(pathname);
@@ -340,6 +523,15 @@ export function handleRequest(
           errorResponse(404, err._tag, err.message, {
             collectionId: err.collectionId,
           }),
+        ),
+      StorageError: (err) =>
+        Effect.succeed(
+          errorResponse(
+            500,
+            err._tag,
+            err.message,
+            err.path !== undefined ? { path: err.path } : undefined,
+          ),
         ),
       DatabaseError: (err) =>
         Effect.succeed(
