@@ -379,3 +379,24 @@ export function formatImportClippingsSummary(
   const noun = result.inserted === 1 ? "highlight" : "highlights";
   return `Imported ${result.inserted} new ${noun} (${details}).`;
 }
+
+const highlightDateFormatter = new Intl.DateTimeFormat("en-US", {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+});
+
+export function formatHighlightDate(addedAt: string | null): string | null {
+  if (addedAt === null) {
+    return null;
+  }
+  const trimmed = addedAt.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) {
+    return trimmed;
+  }
+  return highlightDateFormatter.format(new Date(timestamp));
+}

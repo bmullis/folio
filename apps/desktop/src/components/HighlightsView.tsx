@@ -27,6 +27,7 @@ import {
   buildListHighlightsQuery,
   createInitialHighlightsState,
   extractHighlightBookOptions,
+  formatHighlightDate,
   formatImportClippingsSummary,
   highlightsReducer,
   type HighlightBookOption,
@@ -62,8 +63,9 @@ function buildMetadataLine(highlight: Highlight): string {
   if (highlight.page !== null && highlight.page.trim().length > 0) {
     parts.push(`Page ${highlight.page.trim()}`);
   }
-  if (highlight.addedAt !== null && highlight.addedAt.trim().length > 0) {
-    parts.push(`Added ${highlight.addedAt.trim()}`);
+  const formattedDate = formatHighlightDate(highlight.addedAt);
+  if (formattedDate !== null) {
+    parts.push(`Added ${formattedDate}`);
   }
   return parts.join(" · ");
 }
@@ -90,7 +92,7 @@ export function HighlightsView({
     undefined,
     createInitialHighlightsState,
   );
-  const [knownBookOptions, setKnownBookOptions] = useState<
+  const [seenHighlightBooks, setSeenHighlightBooks] = useState<
     readonly HighlightBookOption[]
   >([]);
   const [showTextImport, setShowTextImport] = useState(false);
@@ -118,17 +120,18 @@ export function HighlightsView({
         .then((highlights) => {
           if (loadSeqRef.current !== reqId) return;
           dispatch({ type: "LOAD_SUCCEEDED", highlights });
-          setKnownBookOptions((prev) => {
+          setSeenHighlightBooks((prev) => {
             const merged = new Map<number, string>();
             for (const opt of prev) {
               merged.set(opt.id, opt.title);
             }
-            for (const opt of extractHighlightBookOptions(highlights, books)) {
+            for (const opt of extractHighlightBookOptions(highlights)) {
               merged.set(opt.id, opt.title);
             }
-            return Array.from(merged.entries())
-              .map(([id, title]) => ({ id, title }))
-              .sort((a, b) => a.title.localeCompare(b.title));
+            return Array.from(merged.entries()).map(([id, title]) => ({
+              id,
+              title,
+            }));
           });
         })
         .catch((error: unknown) => {
@@ -140,7 +143,25 @@ export function HighlightsView({
     return () => {
       clearTimeout(timer);
     };
-  }, [connected, query, state.search, onListHighlights, books, refreshToken, localRefresh]);
+  }, [connected, query, state.search, onListHighlights, refreshToken, localRefresh]);
+
+  const knownBookOptions = useMemo<readonly HighlightBookOption[]>(() => {
+    const merged = new Map<number, string>();
+    for (const opt of seenHighlightBooks) {
+      merged.set(opt.id, opt.title);
+    }
+    for (const opt of extractHighlightBookOptions(state.highlights, books)) {
+      merged.set(opt.id, opt.title);
+    }
+    for (const book of books) {
+      if (merged.has(book.id)) {
+        merged.set(book.id, book.title);
+      }
+    }
+    return Array.from(merged.entries())
+      .map(([id, title]) => ({ id, title }))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }, [seenHighlightBooks, state.highlights, books]);
 
   const bookSelectOptions = useMemo<SelectOption[]>(() => {
     const opts: SelectOption[] = [{ id: ALL_BOOKS_OPTION_ID, label: "All Books" }];

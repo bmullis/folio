@@ -22,8 +22,6 @@
   "scripts": {
     "postinstall": "nitro-ui prepare",
     "start": "nitro-ui start",
-    "ios": "nitro-ui ios",
-    "android": "nitro-ui android",
     "typecheck": "tsc --noEmit",
     "macos": "nitro-ui-macos run",
     "macos:start": "nitro-ui-macos start",

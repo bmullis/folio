@@ -281,7 +281,7 @@ export function BookInspector({
                 title="Fetch Metadata"
                 symbolName="sparkles"
                 size="small"
-                disabled={saving || deleting}
+                disabled={syncing || saving || deleting}
                 onPress={() => onOpenEnrichment(book)}
               />
               <Button
@@ -888,7 +888,7 @@ export function BookInspector({
               title={deleting ? "Deleting…" : "Delete…"}
               variant="destructive"
               size="small"
-              disabled={saving || deleting}
+              disabled={syncing || saving || deleting}
               onPress={() => {
                 void handleDelete();
               }}
@@ -919,7 +919,13 @@ export function BookInspector({
                 title="Save Changes"
                 variant={isPrimaryDefaultButton ? "default" : "push"}
                 size="small"
-                disabled={!diff.hasChanges || diff.error !== null || saving || deleting}
+                disabled={
+                  !diff.hasChanges ||
+                  diff.error !== null ||
+                  syncing ||
+                  saving ||
+                  deleting
+                }
                 onPress={() => {
                   void handleSave();
                 }}
