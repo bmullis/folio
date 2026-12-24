@@ -7,6 +7,11 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  ErrorCode,
+  McpError,
+  type ReadResourceResult,
+} from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { strToU8, zipSync } from "fflate";
 import {
@@ -422,6 +427,40 @@ function parseToolError(result: unknown): ErrorResponse {
   expect(fields.isError).toBe(true);
   const raw: unknown = JSON.parse(getFirstTextContent(fields.content));
   return Schema.decodeUnknownSync(ErrorResponse)(raw);
+}
+
+function parseResourceJson<A, I>(
+  result: ReadResourceResult,
+  expectedUri: string,
+  schema: Schema.Schema<A, I>,
+): A {
+  expect(result.contents).toHaveLength(1);
+  const first = result.contents[0];
+  if (first === undefined || !("text" in first) || typeof first.text !== "string") {
+    throw new Error("Expected MCP resource result with text content");
+  }
+  expect(first.uri).toBe(expectedUri);
+  expect(first.mimeType).toBe("application/json");
+  const raw: unknown = JSON.parse(first.text);
+  return Schema.decodeUnknownSync(schema)(raw);
+}
+
+async function expectMcpError(
+  promise: Promise<unknown>,
+  expectedCode: ErrorCode,
+  messageSubstring: string,
+): Promise<void> {
+  let caught: unknown = undefined;
+  try {
+    await promise;
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(McpError);
+  if (caught instanceof McpError) {
+    expect(caught.code).toBe(expectedCode);
+    expect(caught.message).toContain(messageSubstring);
+  }
 }
 
 describe("Folio MCP Server", () => {
@@ -1983,13 +2022,332 @@ describe("Folio MCP Server", () => {
     expect(traversalHrefErr.error).toBe("ValidationError");
   });
 
-  test("stdio entrypoint src/mcp.ts serves MCP over stdio without polluting stdout", async () => {
+  test("MCP resources and resource templates list and resolve static and dynamic folio:// URIs", async () => {
+    const { client, runtime, tmpDir } = await createTestHarness();
+
+    // Advertised capabilities include tools, resources, and prompts
+    const capabilities = client.getServerCapabilities();
+    expect(capabilities?.tools).toBeDefined();
+    expect(capabilities?.resources).toBeDefined();
+    expect(capabilities?.prompts).toBeDefined();
+
+    // 1. List static resources
+    const { resources } = await client.listResources();
+    expect(resources.map((r) => r.uri)).toEqual([
+      "folio://library/facets",
+      "folio://library/audit",
+      "folio://device/status",
+      "folio://device/profile",
+    ]);
+    for (const resource of resources) {
+      expect(resource.mimeType).toBe("application/json");
+      expect(resource.name.length).toBeGreaterThan(0);
+    }
+
+    // 2. List resource templates
+    const { resourceTemplates } = await client.listResourceTemplates();
+    expect(resourceTemplates.map((t) => t.uriTemplate)).toEqual([
+      "folio://books/{bookId}",
+      "folio://books/{bookId}/highlights",
+      "folio://books/{bookId}/toc",
+    ]);
+    for (const template of resourceTemplates) {
+      expect(template.mimeType).toBe("application/json");
+      expect(template.name.length).toBeGreaterThan(0);
+    }
+
+    // Seed an EPUB Book, a PDF-only Book, and a linked Highlight
+    const epubFixture = buildMultiChapterEpub();
+    const epubPath = path.join(tmpDir, "agentic-reader.epub");
+    fs.writeFileSync(epubPath, epubFixture.bytes);
+    const importedEpub = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importBook({
+          kind: "filePath",
+          filePath: epubPath,
+          tags: ["computing"],
+        }),
+      ),
+    );
+    const epubBookId = importedEpub.book.id;
+
+    const pdfPath = path.join(tmpDir, "notes.pdf");
+    fs.writeFileSync(pdfPath, new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]));
+    const importedPdf = await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importBook({
+          kind: "filePath",
+          filePath: pdfPath,
+        }),
+      ),
+    );
+    const pdfBookId = importedPdf.book.id;
+
+    const clippingsText = [
+      "The Agentic Reader (Ada Lovelace)",
+      "- Your Highlight on Location 42-45 | Added on Monday, January 1, 2024 10:00:00 AM",
+      "",
+      "The analytical engine weaves algebraic patterns.",
+      "==========",
+    ].join("\n");
+    await runtime.runPromise(
+      Effect.flatMap(LibraryService, (svc) =>
+        svc.importClippings({ source: "text", rawText: clippingsText }),
+      ),
+    );
+
+    // 3. Read all 4 static resources
+    const facets = parseResourceJson(
+      await client.readResource({ uri: "folio://library/facets" }),
+      "folio://library/facets",
+      LibraryFacets,
+    );
+    expect(facets.totalBooks).toBe(2);
+    expect(facets.highlightsCount).toBe(1);
+
+    const audit = parseResourceJson(
+      await client.readResource({ uri: "folio://library/audit" }),
+      "folio://library/audit",
+      LibraryAuditReport,
+    );
+    expect(audit.totalBooks).toBe(2);
+    expect(audit.totalHighlights).toBe(1);
+
+    const deviceStatus = parseResourceJson(
+      await client.readResource({ uri: "folio://device/status" }),
+      "folio://device/status",
+      SyncStatus,
+    );
+    expect(deviceStatus.connected).toBe(true);
+    expect(deviceStatus.activeTransport).toBe("usb");
+
+    const deviceProfile = parseResourceJson(
+      await client.readResource({ uri: "folio://device/profile" }),
+      "folio://device/profile",
+      DeviceProfile,
+    );
+    expect(deviceProfile.transport).toBe("auto");
+
+    // 4. Read all 3 dynamic book resource templates
+    const bookUri = `folio://books/${epubBookId}`;
+    const book = parseResourceJson(
+      await client.readResource({ uri: bookUri }),
+      bookUri,
+      Book,
+    );
+    expect(book.id).toBe(epubBookId);
+    expect(book.title).toBe("The Agentic Reader");
+
+    const highlightsUri = `folio://books/${epubBookId}/highlights`;
+    const highlights = parseResourceJson(
+      await client.readResource({ uri: highlightsUri }),
+      highlightsUri,
+      McpListHighlightsOutput,
+    );
+    expect(highlights.count).toBe(1);
+    expect(highlights.highlights[0]?.content).toContain("algebraic patterns");
+
+    const tocUri = `folio://books/${epubBookId}/toc`;
+    const toc = parseResourceJson(
+      await client.readResource({ uri: tocUri }),
+      tocUri,
+      McpGetBookTocOutput,
+    );
+    expect(toc.bookId).toBe(epubBookId);
+    expect(toc.totalChapters).toBe(3);
+
+    // 5. Error handling: invalid URIs, non-positive bookIds, missing book, non-EPUB toc
+    await expectMcpError(
+      client.readResource({ uri: "folio://unknown/resource" }),
+      ErrorCode.InvalidParams,
+      "Unknown resource URI",
+    );
+    await expectMcpError(
+      client.readResource({ uri: `folio://books/${epubBookId}/unknown` }),
+      ErrorCode.InvalidParams,
+      "Unknown resource URI",
+    );
+    await expectMcpError(
+      client.readResource({ uri: "folio://books/0" }),
+      ErrorCode.InvalidParams,
+      "positive integer",
+    );
+    await expectMcpError(
+      client.readResource({ uri: "folio://books/-5" }),
+      ErrorCode.InvalidParams,
+      "positive integer",
+    );
+    await expectMcpError(
+      client.readResource({ uri: "folio://books/abc" }),
+      ErrorCode.InvalidParams,
+      "positive integer",
+    );
+    await expectMcpError(
+      client.readResource({ uri: "folio://books/99999" }),
+      ErrorCode.InvalidParams,
+      "99999",
+    );
+    await expectMcpError(
+      client.readResource({ uri: "folio://books/99999/highlights" }),
+      ErrorCode.InvalidParams,
+      "99999",
+    );
+    await expectMcpError(
+      client.readResource({ uri: "folio://books/99999/toc" }),
+      ErrorCode.InvalidParams,
+      "99999",
+    );
+    await expectMcpError(
+      client.readResource({ uri: `folio://books/${pdfBookId}/toc` }),
+      ErrorCode.InvalidParams,
+      "EPUB",
+    );
+  });
+
+  test("MCP prompts list and render all 4 workflow prompts with argument validation", async () => {
+    const { client } = await createTestHarness();
+
+    const { prompts } = await client.listPrompts();
+    expect(prompts.map((p) => p.name)).toEqual([
+      "triage_library",
+      "kindle_sync_session",
+      "summarize_highlights",
+      "reading_recap",
+    ]);
+
+    const byName = new Map(prompts.map((p) => [p.name, p]));
+    expect(byName.get("reading_recap")?.arguments).toEqual([
+      {
+        name: "bookId",
+        description: expect.any(String),
+        required: true,
+      },
+    ]);
+    expect(
+      byName.get("summarize_highlights")?.arguments?.map((a) => ({
+        name: a.name,
+        required: a.required,
+      })),
+    ).toEqual([
+      { name: "bookId", required: false },
+      { name: "tag", required: false },
+    ]);
+
+    // 1. triage_library
+    const triage = await client.getPrompt({ name: "triage_library" });
+    expect(triage.description).toBeDefined();
+    expect(triage.messages).toHaveLength(1);
+    const triageFirst = triage.messages[0];
+    expect(triageFirst?.role).toBe("user");
+    expect(triageFirst?.content.type).toBe("text");
+    if (triageFirst?.content.type === "text") {
+      expect(triageFirst.content.text).toContain("folio_audit_library");
+      expect(triageFirst.content.text).toContain("folio_search_metadata");
+      expect(triageFirst.content.text).toContain("folio_apply_metadata");
+      expect(triageFirst.content.text).toContain("folio_batch_update_books");
+      expect(triageFirst.content.text).toContain("folio_manage_collection");
+    }
+
+    // 2. kindle_sync_session
+    const syncPrompt = await client.getPrompt({ name: "kindle_sync_session" });
+    expect(syncPrompt.messages).toHaveLength(1);
+    const syncFirst = syncPrompt.messages[0];
+    if (syncFirst?.content.type === "text") {
+      expect(syncFirst.content.text).toContain("folio_device_status");
+      expect(syncFirst.content.text).toContain("folio_get_device_profile");
+      expect(syncFirst.content.text).toContain("folio_import_clippings");
+      expect(syncFirst.content.text).toContain("folio_audit_library");
+      expect(syncFirst.content.text).toContain(
+        "folio_list_books({ syncedOnly: true })",
+      );
+      expect(syncFirst.content.text).toContain("folio_sync_book");
+    }
+
+    // 3. summarize_highlights (no args, bookId, tag, both)
+    const hlAll = await client.getPrompt({ name: "summarize_highlights" });
+    if (hlAll.messages[0]?.content.type === "text") {
+      expect(hlAll.messages[0].content.text).toContain("folio_list_highlights");
+    }
+
+    const hlByBook = await client.getPrompt({
+      name: "summarize_highlights",
+      arguments: { bookId: "42" },
+    });
+    if (hlByBook.messages[0]?.content.type === "text") {
+      expect(hlByBook.messages[0].content.text).toContain("bookId: 42");
+    }
+
+    const hlByTag = await client.getPrompt({
+      name: "summarize_highlights",
+      arguments: { tag: 'sci-"fi"' },
+    });
+    if (hlByTag.messages[0]?.content.type === "text") {
+      expect(hlByTag.messages[0].content.text).toContain(
+        'tag: "sci-\\"fi\\""',
+      );
+    }
+
+    // 4. reading_recap
+    const recap = await client.getPrompt({
+      name: "reading_recap",
+      arguments: { bookId: "7" },
+    });
+    expect(recap.messages).toHaveLength(1);
+    if (recap.messages[0]?.content.type === "text") {
+      expect(recap.messages[0].content.text).toContain("Book 7");
+      expect(recap.messages[0].content.text).toContain("folio_get_book");
+      expect(recap.messages[0].content.text).toContain("folio_get_book_toc");
+      expect(recap.messages[0].content.text).toContain("folio_list_highlights");
+      expect(recap.messages[0].content.text).toContain(
+        "folio_read_book_chapter",
+      );
+      expect(recap.messages[0].content.text).toContain("spoiler-free");
+    }
+
+    // 5. Validation errors
+    await expectMcpError(
+      client.getPrompt({ name: "does_not_exist" }),
+      ErrorCode.InvalidParams,
+      "Unknown prompt",
+    );
+    await expectMcpError(
+      client.getPrompt({ name: "reading_recap" }),
+      ErrorCode.InvalidParams,
+      "bookId",
+    );
+    await expectMcpError(
+      client.getPrompt({
+        name: "reading_recap",
+        arguments: { bookId: "0" },
+      }),
+      ErrorCode.InvalidParams,
+      "positive integer",
+    );
+    await expectMcpError(
+      client.getPrompt({
+        name: "summarize_highlights",
+        arguments: { bookId: "not-a-number" },
+      }),
+      ErrorCode.InvalidParams,
+      "positive integer",
+    );
+    await expectMcpError(
+      client.getPrompt({
+        name: "summarize_highlights",
+        arguments: { tag: "   " },
+      }),
+      ErrorCode.InvalidParams,
+      "non-empty",
+    );
+  });
+
+  test("stdio entrypoint via `bun run mcp` advertises tools, resources, and prompts, serves requests, and exits cleanly on stdin EOF without stdout pollution", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "folio-mcp-stdio-"));
-    const daemonDir = path.resolve(import.meta.dir, "..");
+    const repoRoot = path.resolve(import.meta.dir, "../../..");
     const transport = new StdioClientTransport({
       command: "bun",
-      args: ["run", "src/mcp.ts"],
-      cwd: daemonDir,
+      args: ["run", "mcp"],
+      cwd: repoRoot,
       env: {
         ...process.env,
         FOLIO_DATA_DIR: tmpDir,
@@ -2010,17 +2368,69 @@ describe("Folio MCP Server", () => {
 
     await client.connect(transport);
 
+    const capabilities = client.getServerCapabilities();
+    expect(capabilities?.tools).toBeDefined();
+    expect(capabilities?.resources).toBeDefined();
+    expect(capabilities?.prompts).toBeDefined();
+
     const { tools } = await client.listTools();
     expect(tools).toHaveLength(26);
 
-    const facets = parseToolJson(
+    const { resources } = await client.listResources();
+    expect(resources).toHaveLength(4);
+
+    const { resourceTemplates } = await client.listResourceTemplates();
+    expect(resourceTemplates).toHaveLength(3);
+
+    const { prompts } = await client.listPrompts();
+    expect(prompts).toHaveLength(4);
+
+    const facetsFromTool = parseToolJson(
       await client.callTool({
         name: "folio_get_facets",
         arguments: {},
       }),
       LibraryFacets,
     );
-    expect(facets.totalBooks).toBe(0);
+    expect(facetsFromTool.totalBooks).toBe(0);
+
+    const facetsFromResource = parseResourceJson(
+      await client.readResource({ uri: "folio://library/facets" }),
+      "folio://library/facets",
+      LibraryFacets,
+    );
+    expect(facetsFromResource.totalBooks).toBe(0);
+
+    const triagePrompt = await client.getPrompt({ name: "triage_library" });
+    expect(triagePrompt.messages).toHaveLength(1);
+
+    const recapPrompt = await client.getPrompt({
+      name: "reading_recap",
+      arguments: { bookId: "1" },
+    });
+    expect(recapPrompt.messages).toHaveLength(1);
+
+    // Close client (closes stdin on the child process)
+    await client.close();
+
+    // Verify clean stdin-EOF shutdown with exit code 0 and zero stdout pollution
+    const eofProc = Bun.spawn(["bun", "run", "mcp"], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        FOLIO_DATA_DIR: tmpDir,
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await eofProc.stdin.end();
+    const [exitCode, stdoutText] = await Promise.all([
+      eofProc.exited,
+      new Response(eofProc.stdout).text(),
+    ]);
+    expect(exitCode).toBe(0);
+    expect(stdoutText).toBe("");
   });
 
   test("disposes ManagedRuntime when transport closes", async () => {
