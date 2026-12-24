@@ -7,6 +7,7 @@ import {
   createDeviceProfileDraft,
   createInitialHighlightsState,
   extractHighlightBookOptions,
+  formatHighlightDate,
   formatImportClippingsSummary,
   formatKindleSyncError,
   highlightsReducer,
@@ -242,5 +243,33 @@ describe("formatKindleSyncError & formatImportClippingsSummary", () => {
     expect(
       formatImportClippingsSummary({ inserted: 4, total: 10, linked: 3 }),
     ).toBe("Imported 4 new highlights (10 parsed, 3 linked to Books).");
+  });
+});
+
+describe("formatHighlightDate", () => {
+  test("formats valid ISO timestamps into human-friendly UTC dates", () => {
+    expect(formatHighlightDate("2026-01-11T04:15:00.000Z")).toBe(
+      "Jan 11, 2026",
+    );
+    expect(formatHighlightDate("  2025-07-04T18:30:00.000Z  ")).toBe(
+      "Jul 4, 2025",
+    );
+  });
+
+  test("formats valid non-ISO date strings cleanly", () => {
+    expect(formatHighlightDate("January 11, 2026 12:00:00 PM UTC")).toBe(
+      "Jan 11, 2026",
+    );
+  });
+
+  test("returns null for null, empty, or whitespace-only inputs", () => {
+    expect(formatHighlightDate(null)).toBeNull();
+    expect(formatHighlightDate("")).toBeNull();
+    expect(formatHighlightDate("   \t\n  ")).toBeNull();
+  });
+
+  test("falls back gracefully to the raw trimmed string when unparseable", () => {
+    expect(formatHighlightDate("  not-a-date  ")).toBe("not-a-date");
+    expect(formatHighlightDate("Unknown date")).toBe("Unknown date");
   });
 });
