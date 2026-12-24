@@ -384,6 +384,7 @@ const highlightDateFormatter = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
   month: "short",
   day: "numeric",
+  timeZone: "UTC",
 });
 
 export function formatHighlightDate(addedAt: string | null): string | null {

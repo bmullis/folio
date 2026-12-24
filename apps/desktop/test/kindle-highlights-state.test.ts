@@ -247,8 +247,8 @@ describe("formatKindleSyncError & formatImportClippingsSummary", () => {
 });
 
 describe("formatHighlightDate", () => {
-  test("formats valid ISO timestamps into human-friendly dates", () => {
-    expect(formatHighlightDate("2026-01-11T12:00:00.000Z")).toBe(
+  test("formats valid ISO timestamps into human-friendly UTC dates", () => {
+    expect(formatHighlightDate("2026-01-11T04:15:00.000Z")).toBe(
       "Jan 11, 2026",
     );
     expect(formatHighlightDate("  2025-07-04T18:30:00.000Z  ")).toBe(
@@ -257,7 +257,7 @@ describe("formatHighlightDate", () => {
   });
 
   test("formats valid non-ISO date strings cleanly", () => {
-    expect(formatHighlightDate("January 11, 2026 12:00:00 PM")).toBe(
+    expect(formatHighlightDate("January 11, 2026 12:00:00 PM UTC")).toBe(
       "Jan 11, 2026",
     );
   });
