@@ -5,6 +5,7 @@ import type {
   HealthResponse,
   ImportBookResponse,
   LibraryFacets,
+  MetadataCandidate,
 } from "@folio/schema";
 import {
   ApiError,
@@ -270,6 +271,135 @@ describe("FolioClient", () => {
       symbolName: "star",
     });
     expect(created.id).toBe(10);
+  });
+
+  test("updateCollection, deleteCollection, addBooksToCollection, and removeBooksFromCollection send expected HTTP requests", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const stubFetch: FetchLike = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return jsonRes(makeCollection());
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const renamed = await client.updateCollection(10, {
+      name: "All-Time Favorites",
+      symbolName: "heart",
+    });
+    const added = await client.addBooksToCollection(10, [1, 2]);
+    const removed = await client.removeBooksFromCollection(10, [2]);
+    const deleted = await client.deleteCollection(10);
+
+    expect(renamed.id).toBe(10);
+    expect(added.id).toBe(10);
+    expect(removed.id).toBe(10);
+    expect(deleted.id).toBe(10);
+
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4747/api/collections/10",
+        method: "PATCH",
+        body: { name: "All-Time Favorites", symbolName: "heart" },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/collections/10/books",
+        method: "POST",
+        body: { bookIds: [1, 2] },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/collections/10/books",
+        method: "DELETE",
+        body: { bookIds: [2] },
+      },
+      {
+        url: "http://127.0.0.1:4747/api/collections/10",
+        method: "DELETE",
+        body: undefined,
+      },
+    ]);
+  });
+
+  test("searchMetadata serializes non-empty query params and decodes MetadataCandidate array", async () => {
+    let requestedUrl = "";
+    const candidate: MetadataCandidate = {
+      source: "openlibrary",
+      title: "The Left Hand of Darkness",
+      authors: ["Ursula K. Le Guin"],
+      publisher: "Ace Books",
+      publishedDate: "1969",
+      description: "A science fiction classic.",
+      isbn: "9780441478125",
+      tags: ["sci-fi"],
+      coverUrl: "https://covers.openlibrary.org/b/id/123-L.jpg",
+    };
+    const stubFetch: FetchLike = async (input) => {
+      requestedUrl = String(input);
+      return jsonRes([candidate]);
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const results = await client.searchMetadata({
+      title: "  The Left Hand of Darkness  ",
+      author: "Ursula K. Le Guin",
+      isbn: "   ",
+      limit: 8,
+    });
+
+    const parsed = new URL(requestedUrl);
+    expect(parsed.pathname).toBe("/api/metadata/search");
+    expect(parsed.searchParams.get("title")).toBe("The Left Hand of Darkness");
+    expect(parsed.searchParams.get("author")).toBe("Ursula K. Le Guin");
+    expect(parsed.searchParams.has("isbn")).toBe(false);
+    expect(parsed.searchParams.get("limit")).toBe("8");
+    expect(results).toHaveLength(1);
+    expect(results[0]?.source).toBe("openlibrary");
+    expect(results[0]?.coverUrl).toBe(
+      "https://covers.openlibrary.org/b/id/123-L.jpg",
+    );
+  });
+
+  test("applyMetadata posts ApplyMetadataInput and decodes updated Book", async () => {
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedBody: unknown;
+    const stubFetch: FetchLike = async (input, init) => {
+      capturedUrl = String(input);
+      capturedMethod = init?.method ?? "GET";
+      capturedBody =
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      return jsonRes(makeBook({ title: "Updated Title" }));
+    };
+
+    const client = new FolioClient({ fetch: stubFetch });
+    const updated = await client.applyMetadata(1, {
+      title: "Updated Title",
+      coverUrl: "https://covers.openlibrary.org/b/id/123-L.jpg",
+      downloadCover: true,
+    });
+
+    expect(capturedUrl).toBe(
+      "http://127.0.0.1:4747/api/books/1/apply-metadata",
+    );
+    expect(capturedMethod).toBe("POST");
+    expect(capturedBody).toEqual({
+      title: "Updated Title",
+      coverUrl: "https://covers.openlibrary.org/b/id/123-L.jpg",
+      downloadCover: true,
+    });
+    expect(updated.title).toBe("Updated Title");
+  });
+
+  test("getCoverUrl supports optional cacheBust parameter", () => {
+    const client = new FolioClient();
+    expect(client.getCoverUrl(42)).toBe(
+      "http://127.0.0.1:4747/api/books/42/cover",
+    );
+    expect(client.getCoverUrl(42, "2026-01-02T00:00:00.000Z")).toBe(
+      "http://127.0.0.1:4747/api/books/42/cover?v=2026-01-02T00%3A00%3A00.000Z",
+    );
   });
 
   test("throws DaemonConnectionError when fetch rejects", async () => {

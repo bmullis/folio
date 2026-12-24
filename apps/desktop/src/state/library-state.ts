@@ -60,7 +60,9 @@ export type LibraryAction =
   | { readonly type: "SET_SORT_BY"; readonly sortBy: BookSortField }
   | { readonly type: "SET_SORT_DIR"; readonly sortDir: SortDirection }
   | { readonly type: "TOGGLE_SORT_DIR" }
-  | { readonly type: "SELECT_BOOK"; readonly bookId: number | null };
+  | { readonly type: "SELECT_BOOK"; readonly bookId: number | null }
+  | { readonly type: "BOOK_UPDATED"; readonly book: Book }
+  | { readonly type: "BOOK_DELETED"; readonly bookId: number };
 
 export function createInitialLibraryState(): LibraryState {
   return {
@@ -179,6 +181,20 @@ export function libraryReducer(
       return {
         ...state,
         selectedBookId: action.bookId,
+      };
+    case "BOOK_UPDATED":
+      return {
+        ...state,
+        books: state.books.map((existing) =>
+          existing.id === action.book.id ? action.book : existing,
+        ),
+      };
+    case "BOOK_DELETED":
+      return {
+        ...state,
+        books: state.books.filter((existing) => existing.id !== action.bookId),
+        selectedBookId:
+          state.selectedBookId === action.bookId ? null : state.selectedBookId,
       };
   }
 }

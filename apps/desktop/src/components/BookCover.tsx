@@ -7,7 +7,7 @@ import { getFallbackCoverColors } from "./theme";
 const MAX_CACHED_LOADERS = 400;
 const coverLoaderCache = new Map<string, ImageLoader>();
 
-function getCoverLoader(url: string): ImageLoader {
+export function getRemoteImageLoader(url: string): ImageLoader {
   const cached = coverLoaderCache.get(url);
   if (cached !== undefined) {
     return cached;
@@ -55,7 +55,7 @@ export function BookCover({
   const primaryFormat = book.formats[0]?.format.toUpperCase();
 
   const loader = useMemo(
-    () => (book.hasCover ? getCoverLoader(coverUrl) : undefined),
+    () => (book.hasCover ? getRemoteImageLoader(coverUrl) : undefined),
     [book.hasCover, coverUrl],
   );
 

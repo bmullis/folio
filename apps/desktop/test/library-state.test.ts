@@ -223,6 +223,51 @@ describe("libraryReducer", () => {
     });
     expect(state.selectedBookId).toBeNull();
   });
+
+  test("handles BOOK_UPDATED and BOOK_DELETED actions", () => {
+    const book1 = {
+      id: 1,
+      title: "Original",
+      sortTitle: "original",
+      authors: ["Author"],
+      series: null,
+      seriesIndex: null,
+      description: null,
+      publisher: null,
+      publishedDate: null,
+      language: null,
+      isbn: null,
+      rating: null,
+      readingStatus: "unread" as const,
+      coverPath: null,
+      hasCover: false,
+      tags: [],
+      collectionIds: [],
+      collectionNames: [],
+      formats: [],
+      syncedToKindle: false,
+      kindleRemotePath: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    let state = libraryReducer(createInitialLibraryState(), {
+      type: "BOOKS_LOADED",
+      books: [book1],
+    });
+    state = libraryReducer(state, { type: "SELECT_BOOK", bookId: 1 });
+
+    state = libraryReducer(state, {
+      type: "BOOK_UPDATED",
+      book: { ...book1, title: "Updated Title" },
+    });
+    expect(state.books[0]?.title).toBe("Updated Title");
+    expect(state.selectedBookId).toBe(1);
+
+    state = libraryReducer(state, { type: "BOOK_DELETED", bookId: 1 });
+    expect(state.books).toHaveLength(0);
+    expect(state.selectedBookId).toBeNull();
+  });
 });
 
 describe("buildSidebarItems & getSelectionHeading", () => {

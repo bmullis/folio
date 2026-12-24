@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { BookSortField } from "@folio/schema";
+import type {
+  ApplyMetadataInputEncoded,
+  Book,
+  BookSortField,
+  CollectionFacet,
+  MetadataSearchQueryEncoded,
+  UpdateBookInput,
+} from "@folio/schema";
 import {
   Button,
   ProgressIndicator,
@@ -14,13 +21,21 @@ import {
   DaemonConnectionError,
   FolioClient,
 } from "./client/folio-client";
+import { BookInspector } from "./components/BookInspector";
+import { CollectionManagerBar } from "./components/CollectionManagerBar";
 import { ConnectionBanner } from "./components/ConnectionBanner";
+import { EnrichmentPicker } from "./components/EnrichmentPicker";
 import { HighlightsPlaceholder } from "./components/HighlightsPlaceholder";
 import { ImportBookBar } from "./components/ImportBookBar";
 import { LibraryGrid } from "./components/LibraryGrid";
 import { LibraryList } from "./components/LibraryList";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { getFolioTheme } from "./components/theme";
+import {
+  createInitialEnrichmentState,
+  enrichmentReducer,
+  type CollectionDialogState,
+} from "./state/inspector-state";
 import {
   BOOK_SORT_OPTIONS,
   buildListBooksQuery,
@@ -57,9 +72,30 @@ export function App() {
     undefined,
     createInitialLibraryState,
   );
+  const [enrichmentState, dispatchEnrichment] = useReducer(
+    enrichmentReducer,
+    undefined,
+    () => createInitialEnrichmentState(),
+  );
+  const [collectionDialog, setCollectionDialog] =
+    useState<CollectionDialogState>({ mode: "closed" });
   const [showImportBar, setShowImportBar] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [coverRevisions, setCoverRevisions] = useState<
+    Readonly<Record<number, number>>
+  >({});
   const booksRequestSeq = useRef(0);
+  const metadataSearchSeq = useRef(0);
+
+  const dispatchEnrichmentSafe = useCallback(
+    (action: Parameters<typeof dispatchEnrichment>[0]) => {
+      if (action.type === "CLOSE" || action.type === "OPEN") {
+        metadataSearchSeq.current += 1;
+      }
+      dispatchEnrichment(action);
+    },
+    [],
+  );
 
   const checkHealthAndFacets = useCallback(async () => {
     dispatch({ type: "CONNECTION_CHECKING" });
@@ -144,6 +180,11 @@ export function App() {
     dispatch({ type: "SELECT_BOOK", bookId });
   }, []);
 
+  const handleCloseInspector = useCallback(() => {
+    dispatch({ type: "SELECT_BOOK", bookId: null });
+    dispatchEnrichmentSafe({ type: "CLOSE" });
+  }, [dispatchEnrichmentSafe]);
+
   const handleImportPath = useCallback(
     async (filePath: string) => {
       try {
@@ -170,9 +211,245 @@ export function App() {
     [client, refreshFacets],
   );
 
+  const handleSaveBook = useCallback(
+    async (bookId: number, input: UpdateBookInput) => {
+      try {
+        const updated = await client.updateBook(bookId, input);
+        dispatch({ type: "BOOK_UPDATED", book: updated });
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        return { ok: false, message: formatErrorMessage(error) };
+      }
+    },
+    [client, refreshFacets],
+  );
+
+  const handleDeleteBook = useCallback(
+    async (bookId: number) => {
+      try {
+        await client.deleteBook(bookId);
+        dispatch({ type: "BOOK_DELETED", bookId });
+        dispatchEnrichmentSafe({ type: "CLOSE" });
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        return { ok: false, message: formatErrorMessage(error) };
+      }
+    },
+    [client, dispatchEnrichmentSafe, refreshFacets],
+  );
+
+  const handleOpenEnrichment = useCallback(
+    (book: Book) => {
+      setShowImportBar(false);
+      setCollectionDialog({ mode: "closed" });
+      dispatchEnrichmentSafe({ type: "OPEN", book });
+    },
+    [dispatchEnrichmentSafe],
+  );
+
+  const handleSearchMetadata = useCallback(
+    async (query: Partial<MetadataSearchQueryEncoded>) => {
+      const requestId = ++metadataSearchSeq.current;
+      dispatchEnrichmentSafe({ type: "SEARCH_STARTED" });
+      try {
+        const candidates = await client.searchMetadata(query);
+        if (metadataSearchSeq.current !== requestId) return;
+        dispatchEnrichmentSafe({ type: "SEARCH_SUCCEEDED", candidates });
+      } catch (error) {
+        if (metadataSearchSeq.current !== requestId) return;
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        dispatchEnrichmentSafe({
+          type: "SEARCH_FAILED",
+          message: formatErrorMessage(error),
+        });
+      }
+    },
+    [client, dispatchEnrichmentSafe],
+  );
+
+  const handleApplyMetadata = useCallback(
+    async (bookId: number, input: ApplyMetadataInputEncoded) => {
+      dispatchEnrichmentSafe({ type: "APPLY_STARTED" });
+      try {
+        const updated = await client.applyMetadata(bookId, input);
+        dispatch({ type: "BOOK_UPDATED", book: updated });
+        if (input.downloadCover) {
+          setCoverRevisions((prev) => ({
+            ...prev,
+            [bookId]: (prev[bookId] ?? 0) + 1,
+          }));
+        }
+        dispatchEnrichmentSafe({ type: "APPLY_SUCCEEDED" });
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        dispatchEnrichmentSafe({
+          type: "APPLY_FAILED",
+          message: formatErrorMessage(error),
+        });
+      }
+    },
+    [client, dispatchEnrichmentSafe, refreshFacets],
+  );
+
+  const handleOpenCreateCollection = useCallback(() => {
+    setShowImportBar(false);
+    dispatchEnrichmentSafe({ type: "CLOSE" });
+    setCollectionDialog({
+      mode: "create",
+      name: "",
+      symbolName: "folder",
+      submitting: false,
+      error: null,
+    });
+  }, [dispatchEnrichmentSafe]);
+
+  const handleOpenRenameCollection = useCallback(
+    (col: CollectionFacet) => {
+      setShowImportBar(false);
+      dispatchEnrichmentSafe({ type: "CLOSE" });
+      setCollectionDialog({
+        mode: "rename",
+        collectionId: col.id,
+        name: col.name,
+        symbolName: col.symbolName,
+        submitting: false,
+        error: null,
+      });
+    },
+    [dispatchEnrichmentSafe],
+  );
+
+  const handleOpenDeleteCollection = useCallback(
+    (col: CollectionFacet) => {
+      setShowImportBar(false);
+      dispatchEnrichmentSafe({ type: "CLOSE" });
+      setCollectionDialog({
+        mode: "delete",
+        collectionId: col.id,
+        collectionName: col.name,
+        submitting: false,
+        error: null,
+      });
+    },
+    [dispatchEnrichmentSafe],
+  );
+
+  const handleSubmitCollectionDialog = useCallback(async () => {
+    if (collectionDialog.mode === "closed") return;
+
+    if (collectionDialog.mode === "create") {
+      const trimmed = collectionDialog.name.trim();
+      if (trimmed.length === 0) return;
+      setCollectionDialog((prev) =>
+        prev.mode === "create"
+          ? { ...prev, submitting: true, error: null }
+          : prev,
+      );
+      try {
+        const created = await client.createCollection({
+          name: trimmed,
+          symbolName: collectionDialog.symbolName,
+        });
+        setCollectionDialog({ mode: "closed" });
+        await refreshFacets();
+        dispatch({
+          type: "SELECT_SIDEBAR",
+          selection: { kind: "collection", collectionId: created.id },
+        });
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        setCollectionDialog((prev) =>
+          prev.mode === "create"
+            ? { ...prev, submitting: false, error: formatErrorMessage(error) }
+            : prev,
+        );
+      }
+      return;
+    }
+
+    if (collectionDialog.mode === "rename") {
+      const trimmed = collectionDialog.name.trim();
+      if (trimmed.length === 0) return;
+      setCollectionDialog((prev) =>
+        prev.mode === "rename"
+          ? { ...prev, submitting: true, error: null }
+          : prev,
+      );
+      try {
+        await client.updateCollection(collectionDialog.collectionId, {
+          name: trimmed,
+          symbolName: collectionDialog.symbolName,
+        });
+        setCollectionDialog({ mode: "closed" });
+        await refreshFacets();
+        setRefreshToken((n) => n + 1);
+      } catch (error) {
+        if (error instanceof DaemonConnectionError) {
+          dispatch({ type: "CONNECTION_FAILED", message: error.message });
+        }
+        setCollectionDialog((prev) =>
+          prev.mode === "rename"
+            ? { ...prev, submitting: false, error: formatErrorMessage(error) }
+            : prev,
+        );
+      }
+      return;
+    }
+
+    // Delete mode
+    setCollectionDialog((prev) =>
+      prev.mode === "delete"
+        ? { ...prev, submitting: true, error: null }
+        : prev,
+    );
+    try {
+      const deletedId = collectionDialog.collectionId;
+      await client.deleteCollection(deletedId);
+      setCollectionDialog({ mode: "closed" });
+      if (
+        state.selection.kind === "collection" &&
+        state.selection.collectionId === deletedId
+      ) {
+        dispatch({ type: "SELECT_SIDEBAR", selection: { kind: "all" } });
+      }
+      await refreshFacets();
+      setRefreshToken((n) => n + 1);
+    } catch (error) {
+      if (error instanceof DaemonConnectionError) {
+        dispatch({ type: "CONNECTION_FAILED", message: error.message });
+      }
+      setCollectionDialog((prev) =>
+        prev.mode === "delete"
+          ? { ...prev, submitting: false, error: formatErrorMessage(error) }
+          : prev,
+      );
+    }
+  }, [client, collectionDialog, refreshFacets, state.selection]);
+
   const getCoverUrl = useCallback(
-    (bookId: number) => client.getCoverUrl(bookId),
-    [client],
+    (bookId: number) => {
+      const rev = coverRevisions[bookId];
+      return client.getCoverUrl(bookId, rev);
+    },
+    [client, coverRevisions],
   );
 
   const sortMenuItems = useMemo<SelectOption[]>(
@@ -264,6 +541,11 @@ export function App() {
         : null,
     [state.books, state.selectedBookId],
   );
+  const selectedBookId = selectedBook?.id ?? null;
+
+  useEffect(() => {
+    dispatchEnrichmentSafe({ type: "CLOSE" });
+  }, [selectedBookId, dispatchEnrichmentSafe]);
 
   const windowSubtitle =
     state.connectionState === "disconnected"
@@ -271,6 +553,16 @@ export function App() {
       : state.selection.kind === "highlights"
         ? `${state.facets?.highlightsCount ?? 0} highlights`
         : `${state.books.length} ${state.books.length === 1 ? "book" : "books"}`;
+
+  const collectionBarHasDefaultButton =
+    collectionDialog.mode === "create" || collectionDialog.mode === "rename";
+  const inspectorIsPrimaryDefault =
+    !enrichmentState.open && !collectionBarHasDefaultButton && !showImportBar;
+  const emptyImportIsPrimaryDefault =
+    !enrichmentState.open &&
+    !collectionBarHasDefaultButton &&
+    !showImportBar &&
+    selectedBook === null;
 
   return (
     <View
@@ -284,6 +576,8 @@ export function App() {
           items={toolbarItems}
           onItemPress={(itemId) => {
             if (itemId === "import") {
+              setCollectionDialog({ mode: "closed" });
+              dispatchEnrichmentSafe({ type: "CLOSE" });
               setShowImportBar((open) => !open);
             } else if (itemId === "refresh") {
               void checkHealthAndFacets();
@@ -298,7 +592,10 @@ export function App() {
             }
           }}
           onSegmentSelect={(itemId, _index, segmentId) => {
-            if (itemId === "view-mode" && (segmentId === "grid" || segmentId === "list")) {
+            if (
+              itemId === "view-mode" &&
+              (segmentId === "grid" || segmentId === "list")
+            ) {
               dispatch({ type: "SET_VIEW_MODE", viewMode: segmentId });
             }
           }}
@@ -323,7 +620,11 @@ export function App() {
         <LibrarySidebar
           facets={state.facets}
           selection={state.selection}
+          connected={state.connectionState === "connected"}
           onSelect={handleSelectSidebar}
+          onCreateCollection={handleOpenCreateCollection}
+          onRenameCollection={handleOpenRenameCollection}
+          onDeleteCollection={handleOpenDeleteCollection}
           theme={theme}
         />
 
@@ -367,21 +668,6 @@ export function App() {
             </View>
 
             <View layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              {selectedBook !== null ? (
-                <View
-                  style={{ background: theme.accentMuted, cornerRadius: 6 }}
-                  layout={{ paddingHorizontal: 8, paddingVertical: 3 }}
-                >
-                  <Text
-                    fontSize={11}
-                    fontWeight="medium"
-                    color={theme.accent}
-                    numberOfLines={1}
-                  >
-                    {`Selected: ${selectedBook.title}`}
-                  </Text>
-                </View>
-              ) : null}
               <Text fontSize={12} color={theme.textSecondary} numberOfLines={1}>
                 {windowSubtitle}
               </Text>
@@ -400,6 +686,29 @@ export function App() {
               theme={theme}
             />
           ) : null}
+
+          <CollectionManagerBar
+            dialog={collectionDialog}
+            onChangeName={(name) =>
+              setCollectionDialog((prev) =>
+                prev.mode === "create" || prev.mode === "rename"
+                  ? { ...prev, name }
+                  : prev,
+              )
+            }
+            onChangeSymbol={(symbolName) =>
+              setCollectionDialog((prev) =>
+                prev.mode === "create" || prev.mode === "rename"
+                  ? { ...prev, symbolName }
+                  : prev,
+              )
+            }
+            onSubmit={() => {
+              void handleSubmitCollectionDialog();
+            }}
+            onClose={() => setCollectionDialog({ mode: "closed" })}
+            theme={theme}
+          />
 
           {state.selection.kind === "highlights" ? (
             <HighlightsPlaceholder
@@ -453,8 +762,11 @@ export function App() {
                 <Button
                   title="Import Book"
                   symbolName="plus"
-                  variant="default"
-                  onPress={() => setShowImportBar(true)}
+                  variant={emptyImportIsPrimaryDefault ? "default" : "push"}
+                  onPress={() => {
+                    setCollectionDialog({ mode: "closed" });
+                    setShowImportBar(true);
+                  }}
                 />
               ) : null}
             </View>
@@ -476,7 +788,39 @@ export function App() {
             />
           )}
         </View>
+
+        {selectedBook !== null && state.selection.kind !== "highlights" ? (
+          <>
+            <View
+              style={{ background: theme.divider }}
+              layout={{ width: 1, flexShrink: 0 }}
+            />
+            <BookInspector
+              book={selectedBook}
+              coverUrl={getCoverUrl(selectedBook.id)}
+              collections={state.facets?.collections ?? []}
+              isPrimaryDefaultButton={inspectorIsPrimaryDefault}
+              onSave={handleSaveBook}
+              onDelete={handleDeleteBook}
+              onOpenEnrichment={handleOpenEnrichment}
+              onCreateCollection={handleOpenCreateCollection}
+              onClose={handleCloseInspector}
+              theme={theme}
+            />
+          </>
+        ) : null}
       </View>
+
+      {selectedBook !== null ? (
+        <EnrichmentPicker
+          book={selectedBook}
+          state={enrichmentState}
+          dispatch={dispatchEnrichmentSafe}
+          onSearch={handleSearchMetadata}
+          onApply={handleApplyMetadata}
+          theme={theme}
+        />
+      ) : null}
     </View>
   );
 }
