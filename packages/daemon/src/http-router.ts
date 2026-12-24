@@ -144,12 +144,26 @@ export function handleRequest(
       const pathname = url.pathname;
       const method = request.method.toUpperCase();
 
-      if (method === "GET" && pathname === "/health") {
+      if (pathname === "/health") {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
         const health = yield* library.getHealth();
         return jsonResponse(health, 200);
       }
 
-      if (method === "GET" && pathname === "/api/facets") {
+      if (pathname === "/api/facets") {
+        if (method !== "GET") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
         const facets = yield* library.getFacets();
         return jsonResponse(facets, 200);
       }
@@ -166,11 +180,24 @@ export function handleRequest(
           const created = yield* library.createBook(input);
           return jsonResponse(created, 201);
         }
+        return errorResponse(
+          405,
+          "MethodNotAllowedError",
+          `Method ${method} not allowed on ${pathname}`,
+        );
       }
 
       const bookMatch = /^\/api\/books\/([^/]+)$/.exec(pathname);
       const rawId = bookMatch?.[1];
       if (rawId !== undefined) {
+        if (method !== "GET" && method !== "PATCH" && method !== "DELETE") {
+          return errorResponse(
+            405,
+            "MethodNotAllowedError",
+            `Method ${method} not allowed on ${pathname}`,
+          );
+        }
+
         const bookId = yield* parseBookId(rawId);
 
         if (method === "GET") {
@@ -183,10 +210,8 @@ export function handleRequest(
           const updated = yield* library.updateBook(bookId, input);
           return jsonResponse(updated, 200);
         }
-        if (method === "DELETE") {
-          const deleted = yield* library.deleteBook(bookId);
-          return jsonResponse(deleted, 200);
-        }
+        const deleted = yield* library.deleteBook(bookId);
+        return jsonResponse(deleted, 200);
       }
 
       return errorResponse(

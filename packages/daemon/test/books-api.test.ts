@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Effect, Layer, Schema } from "effect";
 import {
   Book,
+  DatabaseError,
   ErrorResponse,
   HealthResponse,
   LibraryFacets,
@@ -12,7 +13,10 @@ import {
   makeLibraryRepoFromDatabaseLayer,
   makeLibraryRepoLayer,
 } from "../src/db";
-import { makeLibraryServiceLayer } from "../src/library-service";
+import {
+  LibraryService,
+  makeLibraryServiceLayer,
+} from "../src/library-service";
 import { createRouter, type HttpRouter } from "../src/http-router";
 
 const BooksArray = Schema.Array(Book);
@@ -601,5 +605,80 @@ describe("HTTP daemon Books API", () => {
 
     const result = await Effect.runPromise(program);
     expect(result.title).toBe("Idempotent Book");
+  });
+
+  test("returns 405 consistently for unsupported methods on /api/books/:id regardless of id format", async () => {
+    for (const idSegment of ["1", "abc"]) {
+      const res = await ctx.router.handle(
+        new Request(`http://127.0.0.1:4747/api/books/${idSegment}`, {
+          method: "PUT",
+        }),
+      );
+      expect(res.status).toBe(405);
+      const err = Schema.decodeUnknownSync(ErrorResponse)(await res.json());
+      expect(err.error).toBe("MethodNotAllowedError");
+    }
+  });
+
+  test("escapes LIKE wildcards in author filter", async () => {
+    await createBookViaHttp(ctx.router, {
+      title: "Regular Book",
+      authors: ["Frank Herbert"],
+    });
+    await createBookViaHttp(ctx.router, {
+      title: "Wildcard Author Book",
+      authors: ["100%_Real Author"],
+    });
+
+    const percentUrl = new URL("http://127.0.0.1:4747/api/books");
+    percentUrl.searchParams.set("author", "%");
+    const percentRes = await ctx.router.handle(new Request(percentUrl));
+    expect(percentRes.status).toBe(200);
+    const percentBooks = Schema.decodeUnknownSync(BooksArray)(
+      await percentRes.json(),
+    );
+    expect(percentBooks.map((b) => b.title)).toEqual(["Wildcard Author Book"]);
+
+    const underscoreUrl = new URL("http://127.0.0.1:4747/api/books");
+    underscoreUrl.searchParams.set("author", "_Real");
+    const underscoreRes = await ctx.router.handle(new Request(underscoreUrl));
+    expect(underscoreRes.status).toBe(200);
+    const underscoreBooks = Schema.decodeUnknownSync(BooksArray)(
+      await underscoreRes.json(),
+    );
+    expect(underscoreBooks.map((b) => b.title)).toEqual([
+      "Wildcard Author Book",
+    ]);
+  });
+
+  test("maps DatabaseError from LibraryService to 500 structured JSON error", async () => {
+    const dbFailure = new DatabaseError({
+      message: "SQLITE_BUSY: database is locked",
+      operation: "listBooks",
+    });
+
+    const failingLayer = Layer.succeed(LibraryService, {
+      listBooks: () => Effect.fail(dbFailure),
+      getBook: () => Effect.fail(dbFailure),
+      createBook: () => Effect.fail(dbFailure),
+      updateBook: () => Effect.fail(dbFailure),
+      deleteBook: () => Effect.fail(dbFailure),
+      getFacets: () => Effect.fail(dbFailure),
+      getHealth: () => Effect.fail(dbFailure),
+    });
+
+    const failingRouter = createRouter(failingLayer);
+    try {
+      const res = await failingRouter.handle(
+        new Request("http://127.0.0.1:4747/api/books"),
+      );
+      expect(res.status).toBe(500);
+      const err = Schema.decodeUnknownSync(ErrorResponse)(await res.json());
+      expect(err.error).toBe("DatabaseError");
+      expect(err.message).toBe("SQLITE_BUSY: database is locked");
+      expect(err.details).toEqual({ operation: "listBooks" });
+    } finally {
+      await failingRouter.dispose();
+    }
   });
 });

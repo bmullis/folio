@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { Context, Effect, Layer, ParseResult, Schema } from "effect";
+import { Context, Effect, Exit, Layer, ParseResult, Schema } from "effect";
 import {
   Book,
   BookFormat,
@@ -201,6 +201,13 @@ function makeSortTitle(title: string): string {
   return title.replace(/^(the|a|an)\s+/i, "").trim().toLowerCase();
 }
 
+function escapeLikePattern(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replaceAll("%", "\\%")
+    .replaceAll("_", "\\_");
+}
+
 export function buildFtsQuery(rawSearch: string): string | null {
   const tokens = rawSearch.match(/[\p{L}\p{N}]+/gu);
   if (!tokens || tokens.length === 0) {
@@ -275,6 +282,45 @@ export class LibraryRepo extends Context.Tag("@folio/daemon/LibraryRepo")<
 >() {}
 
 function makeLibraryRepo(db: Database): LibraryRepoShape {
+  const withTransaction = <A, E>(
+    operation: string,
+    effect: Effect.Effect<A, E>,
+  ): Effect.Effect<A, E | DatabaseError> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        yield* tryDb(`${operation}.begin`, () => {
+          db.run("BEGIN IMMEDIATE");
+        });
+
+        const exit = yield* Effect.exit(restore(effect));
+        if (Exit.isSuccess(exit)) {
+          yield* tryDb(`${operation}.commit`, () => {
+            db.run("COMMIT");
+          }).pipe(
+            Effect.tapError(() =>
+              Effect.sync(() => {
+                try {
+                  db.run("ROLLBACK");
+                } catch {
+                  // Already rolled back or no active transaction
+                }
+              }),
+            ),
+          );
+          return exit.value;
+        }
+
+        yield* Effect.sync(() => {
+          try {
+            db.run("ROLLBACK");
+          } catch {
+            // Already rolled back or no active transaction
+          }
+        });
+        return yield* exit;
+      }),
+    );
+
   const syncFtsRow = (bookId: number): Effect.Effect<void, DatabaseError> =>
     Effect.gen(function* () {
       yield* tryDb("syncFtsRow.delete", () => {
@@ -572,62 +618,66 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
   const createBook = (
     input: CreateBookInput,
   ): Effect.Effect<Book, DatabaseError> =>
-    Effect.gen(function* () {
-      const cleanTitle = input.title.trim() || "Untitled";
-      const cleanAuthors = (input.authors ?? ["Unknown"])
-        .map((a) => a.trim())
-        .filter(Boolean);
-      const authorsList = cleanAuthors.length > 0 ? cleanAuthors : ["Unknown"];
-      const now = new Date().toISOString();
+    withTransaction(
+      "createBook",
+      Effect.gen(function* () {
+        const cleanTitle = input.title.trim() || "Untitled";
+        const cleanAuthors = (input.authors ?? ["Unknown"])
+          .map((a) => a.trim())
+          .filter(Boolean);
+        const authorsList =
+          cleanAuthors.length > 0 ? cleanAuthors : ["Unknown"];
+        const now = new Date().toISOString();
 
-      const res = yield* tryDb("createBook.insert", () =>
-        db.run(
-          `INSERT INTO books (
-            title, sort_title, authors_json, authors_text, series, series_index,
-            description, publisher, published_date, language, isbn, rating,
-            reading_status, cover_path, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            cleanTitle,
-            makeSortTitle(cleanTitle),
-            JSON.stringify(authorsList),
-            authorsList.join(", "),
-            input.series ?? null,
-            input.seriesIndex ?? null,
-            input.description ?? null,
-            input.publisher ?? null,
-            input.publishedDate ?? null,
-            input.language ?? null,
-            input.isbn ?? null,
-            input.rating ?? null,
-            input.readingStatus ?? "unread",
-            input.coverPath ?? null,
-            now,
-            now,
-          ],
-        ),
-      );
-
-      const bookId = Number(res.lastInsertRowid);
-      if (input.tags && input.tags.length > 0) {
-        yield* setBookTags(bookId, input.tags);
-      }
-      if (input.collectionIds && input.collectionIds.length > 0) {
-        yield* setBookCollections(bookId, input.collectionIds);
-      }
-      yield* syncFtsRow(bookId);
-
-      return yield* getBook(bookId).pipe(
-        Effect.catchTag("BookNotFoundError", (err) =>
-          Effect.fail(
-            new DatabaseError({
-              message: `Created book ${err.bookId} could not be loaded`,
-              operation: "createBook.reload",
-            }),
+        const res = yield* tryDb("createBook.insert", () =>
+          db.run(
+            `INSERT INTO books (
+              title, sort_title, authors_json, authors_text, series, series_index,
+              description, publisher, published_date, language, isbn, rating,
+              reading_status, cover_path, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              cleanTitle,
+              makeSortTitle(cleanTitle),
+              JSON.stringify(authorsList),
+              authorsList.join(", "),
+              input.series ?? null,
+              input.seriesIndex ?? null,
+              input.description ?? null,
+              input.publisher ?? null,
+              input.publishedDate ?? null,
+              input.language ?? null,
+              input.isbn ?? null,
+              input.rating ?? null,
+              input.readingStatus ?? "unread",
+              input.coverPath ?? null,
+              now,
+              now,
+            ],
           ),
-        ),
-      );
-    });
+        );
+
+        const bookId = Number(res.lastInsertRowid);
+        if (input.tags && input.tags.length > 0) {
+          yield* setBookTags(bookId, input.tags);
+        }
+        if (input.collectionIds && input.collectionIds.length > 0) {
+          yield* setBookCollections(bookId, input.collectionIds);
+        }
+        yield* syncFtsRow(bookId);
+
+        return yield* getBook(bookId).pipe(
+          Effect.catchTag("BookNotFoundError", (err) =>
+            Effect.fail(
+              new DatabaseError({
+                message: `Created book ${err.bookId} could not be loaded`,
+                operation: "createBook.reload",
+              }),
+            ),
+          ),
+        );
+      }),
+    );
 
   const listBooks = (
     query: Partial<ListBooksQuery> = {},
@@ -662,8 +712,8 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
       }
 
       if (query.author !== undefined && query.author.trim().length > 0) {
-        where.push("b.authors_text LIKE ?");
-        params.push(`%${query.author.trim()}%`);
+        where.push("b.authors_text LIKE ? ESCAPE '\\'");
+        params.push(`%${escapeLikePattern(query.author.trim())}%`);
       }
 
       if (query.series !== undefined && query.series.trim().length > 0) {
@@ -720,120 +770,129 @@ function makeLibraryRepo(db: Database): LibraryRepoShape {
     id: number,
     input: UpdateBookInput,
   ): Effect.Effect<Book, BookNotFoundError | DatabaseError> =>
-    Effect.gen(function* () {
-      const existing = yield* getBook(id);
+    withTransaction(
+      "updateBook",
+      Effect.gen(function* () {
+        const existing = yield* getBook(id);
 
-      const sets: string[] = [];
-      const params: Array<string | number | null> = [];
+        const sets: string[] = [];
+        const params: Array<string | number | null> = [];
 
-      if (input.title !== undefined) {
-        const clean = input.title.trim() || "Untitled";
-        sets.push("title = ?", "sort_title = ?");
-        params.push(clean, makeSortTitle(clean));
-      }
-      if (input.authors !== undefined) {
-        const cleanAuthors = input.authors.map((a) => a.trim()).filter(Boolean);
-        const list = cleanAuthors.length > 0 ? cleanAuthors : ["Unknown"];
-        sets.push("authors_json = ?", "authors_text = ?");
-        params.push(JSON.stringify(list), list.join(", "));
-      }
-      if (input.series !== undefined) {
-        sets.push("series = ?");
-        params.push(input.series);
-      }
-      if (input.seriesIndex !== undefined) {
-        sets.push("series_index = ?");
-        params.push(input.seriesIndex);
-      }
-      if (input.description !== undefined) {
-        sets.push("description = ?");
-        params.push(input.description);
-      }
-      if (input.publisher !== undefined) {
-        sets.push("publisher = ?");
-        params.push(input.publisher);
-      }
-      if (input.publishedDate !== undefined) {
-        sets.push("published_date = ?");
-        params.push(input.publishedDate);
-      }
-      if (input.language !== undefined) {
-        sets.push("language = ?");
-        params.push(input.language);
-      }
-      if (input.isbn !== undefined) {
-        sets.push("isbn = ?");
-        params.push(input.isbn);
-      }
-      if (input.rating !== undefined) {
-        sets.push("rating = ?");
-        params.push(input.rating);
-      }
-      if (input.readingStatus !== undefined) {
-        sets.push("reading_status = ?");
-        params.push(input.readingStatus);
-      }
-      if (input.coverPath !== undefined) {
-        sets.push("cover_path = ?");
-        params.push(input.coverPath);
-      }
-
-      sets.push("updated_at = ?");
-      params.push(new Date().toISOString());
-
-      yield* tryDb("updateBook.update", () => {
-        db.run(`UPDATE books SET ${sets.join(", ")} WHERE id = ?`, [
-          ...params,
-          id,
-        ]);
-      });
-
-      if (
-        input.tags !== undefined ||
-        (input.addTags && input.addTags.length > 0) ||
-        (input.removeTags && input.removeTags.length > 0)
-      ) {
-        const baseTags = input.tags !== undefined ? input.tags : existing.tags;
-        const removeLower = new Set(
-          (input.removeTags ?? []).map((t) => t.trim().toLowerCase()),
-        );
-        const tagMap = new Map<string, string>();
-        for (const t of baseTags) {
-          const clean = t.trim();
-          if (clean && !removeLower.has(clean.toLowerCase())) {
-            tagMap.set(clean.toLowerCase(), clean);
-          }
+        if (input.title !== undefined) {
+          const clean = input.title.trim() || "Untitled";
+          sets.push("title = ?", "sort_title = ?");
+          params.push(clean, makeSortTitle(clean));
         }
-        for (const t of input.addTags ?? []) {
-          const clean = t.trim();
-          if (clean && !removeLower.has(clean.toLowerCase())) {
-            if (!tagMap.has(clean.toLowerCase())) {
+        if (input.authors !== undefined) {
+          const cleanAuthors = input.authors
+            .map((a) => a.trim())
+            .filter(Boolean);
+          const list = cleanAuthors.length > 0 ? cleanAuthors : ["Unknown"];
+          sets.push("authors_json = ?", "authors_text = ?");
+          params.push(JSON.stringify(list), list.join(", "));
+        }
+        if (input.series !== undefined) {
+          sets.push("series = ?");
+          params.push(input.series);
+        }
+        if (input.seriesIndex !== undefined) {
+          sets.push("series_index = ?");
+          params.push(input.seriesIndex);
+        }
+        if (input.description !== undefined) {
+          sets.push("description = ?");
+          params.push(input.description);
+        }
+        if (input.publisher !== undefined) {
+          sets.push("publisher = ?");
+          params.push(input.publisher);
+        }
+        if (input.publishedDate !== undefined) {
+          sets.push("published_date = ?");
+          params.push(input.publishedDate);
+        }
+        if (input.language !== undefined) {
+          sets.push("language = ?");
+          params.push(input.language);
+        }
+        if (input.isbn !== undefined) {
+          sets.push("isbn = ?");
+          params.push(input.isbn);
+        }
+        if (input.rating !== undefined) {
+          sets.push("rating = ?");
+          params.push(input.rating);
+        }
+        if (input.readingStatus !== undefined) {
+          sets.push("reading_status = ?");
+          params.push(input.readingStatus);
+        }
+        if (input.coverPath !== undefined) {
+          sets.push("cover_path = ?");
+          params.push(input.coverPath);
+        }
+
+        sets.push("updated_at = ?");
+        params.push(new Date().toISOString());
+
+        yield* tryDb("updateBook.update", () => {
+          db.run(`UPDATE books SET ${sets.join(", ")} WHERE id = ?`, [
+            ...params,
+            id,
+          ]);
+        });
+
+        if (
+          input.tags !== undefined ||
+          (input.addTags && input.addTags.length > 0) ||
+          (input.removeTags && input.removeTags.length > 0)
+        ) {
+          const baseTags =
+            input.tags !== undefined ? input.tags : existing.tags;
+          const removeLower = new Set(
+            (input.removeTags ?? []).map((t) => t.trim().toLowerCase()),
+          );
+          const tagMap = new Map<string, string>();
+          for (const t of baseTags) {
+            const clean = t.trim();
+            if (clean && !removeLower.has(clean.toLowerCase())) {
               tagMap.set(clean.toLowerCase(), clean);
             }
           }
+          for (const t of input.addTags ?? []) {
+            const clean = t.trim();
+            if (clean && !removeLower.has(clean.toLowerCase())) {
+              if (!tagMap.has(clean.toLowerCase())) {
+                tagMap.set(clean.toLowerCase(), clean);
+              }
+            }
+          }
+          yield* setBookTags(id, Array.from(tagMap.values()));
         }
-        yield* setBookTags(id, Array.from(tagMap.values()));
-      }
 
-      if (input.collectionIds !== undefined) {
-        yield* setBookCollections(id, input.collectionIds);
-      }
+        if (input.collectionIds !== undefined) {
+          yield* setBookCollections(id, input.collectionIds);
+        }
 
-      yield* syncFtsRow(id);
-      return yield* getBook(id);
-    });
+        yield* syncFtsRow(id);
+        return yield* getBook(id);
+      }),
+    );
 
   const deleteBook = (
     id: number,
   ): Effect.Effect<Book, BookNotFoundError | DatabaseError> =>
-    Effect.gen(function* () {
-      const existing = yield* getBook(id);
-      yield* tryDb("deleteBook", () => {
-        db.run("DELETE FROM books_fts WHERE book_id = ?", [id]);
-        db.run("DELETE FROM books WHERE id = ?", [id]);
-      });
-      return existing;
-    });
+    withTransaction(
+      "deleteBook",
+      Effect.gen(function* () {
+        const existing = yield* getBook(id);
+        yield* tryDb("deleteBook", () => {
+          db.run("DELETE FROM books_fts WHERE book_id = ?", [id]);
+          db.run("DELETE FROM books WHERE id = ?", [id]);
+        });
+        return existing;
+      }),
+    );
 
   const countBooks = (): Effect.Effect<number, DatabaseError> =>
     Effect.gen(function* () {
