@@ -4,10 +4,10 @@
 
 **Blocked by:** 05: Online metadata & Cover enrichment (Open Library + Google Books), 09: NitroUI macOS shell, typed FolioClient, sidebar facets & Library browser
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Selecting a Book opens the inspector showing Cover, metadata, Formats, Reading Status, Tags, Collections, and Kindle sync badge
-- [ ] Readers can edit title, authors, series, series index, rating, Reading Status, description, Tags, and Collection memberships and persist changes via `FolioClient`
-- [ ] Readers can create/rename/delete Collections from the UI and delete a Book with confirmation
-- [ ] Online enrichment picker queries Open Library + Google Books, previews Metadata Candidates (including Cover), and applies selected fields/Cover to the Book
-- [ ] Client/state tests, `bun run typecheck`, and `bun run desktop:build` pass
+- [x] Selecting a Book opens the inspector showing Cover, metadata, Formats, Reading Status, Tags, Collections, and Kindle sync badge
+- [x] Readers can edit title, authors, series, series index, rating, Reading Status, description, Tags, and Collection memberships and persist changes via `FolioClient`
+- [x] Readers can create/rename/delete Collections from the UI and delete a Book with confirmation
+- [x] Online enrichment picker queries Open Library + Google Books, previews Metadata Candidates (including Cover), and applies selected fields/Cover to the Book
+- [x] Client/state tests, `bun run typecheck`, and `bun run desktop:build` pass

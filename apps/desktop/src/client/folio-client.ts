@@ -6,10 +6,14 @@ import {
   HealthResponse,
   ImportBookResponse,
   LibraryFacets,
+  MetadataCandidate,
+  type ApplyMetadataInputEncoded,
   type CreateBookInputEncoded,
   type CreateCollectionInputEncoded,
   type ListBooksQueryEncoded,
+  type MetadataSearchQueryEncoded,
   type UpdateBookInput,
+  type UpdateCollectionInput,
 } from "@folio/schema";
 
 export const DEFAULT_DAEMON_BASE_URL = "http://127.0.0.1:4747";
@@ -98,9 +102,33 @@ export type FolioClientError =
 
 const BooksArraySchema = Schema.Array(Book);
 const CollectionsArraySchema = Schema.Array(Collection);
+const MetadataCandidatesArraySchema = Schema.Array(MetadataCandidate);
 
 function normalizeBaseUrl(rawUrl: string): string {
   return rawUrl.replace(/\/+$/, "");
+}
+
+function buildMetadataSearchParams(
+  query: Partial<MetadataSearchQueryEncoded>,
+): string {
+  const params = new URLSearchParams();
+  if (query.title !== undefined) {
+    const trimmed = query.title.trim();
+    if (trimmed.length > 0) params.set("title", trimmed);
+  }
+  if (query.author !== undefined) {
+    const trimmed = query.author.trim();
+    if (trimmed.length > 0) params.set("author", trimmed);
+  }
+  if (query.isbn !== undefined) {
+    const trimmed = query.isbn.trim();
+    if (trimmed.length > 0) params.set("isbn", trimmed);
+  }
+  if (query.limit !== undefined) {
+    params.set("limit", String(query.limit));
+  }
+  const serialized = params.toString();
+  return serialized.length > 0 ? `?${serialized}` : "";
 }
 
 function buildListBooksSearchParams(
@@ -161,8 +189,10 @@ export class FolioClient {
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
-  getCoverUrl(bookId: number): string {
-    return `${this.baseUrl}/api/books/${bookId}/cover`;
+  getCoverUrl(bookId: number, cacheBust?: string | number): string {
+    const base = `${this.baseUrl}/api/books/${bookId}/cover`;
+    if (cacheBust === undefined) return base;
+    return `${base}?v=${encodeURIComponent(String(cacheBust))}`;
   }
 
   async getHealth(): Promise<HealthResponse> {
@@ -229,6 +259,62 @@ export class FolioClient {
     input: CreateCollectionInputEncoded,
   ): Promise<Collection> {
     return this.request("/api/collections", Collection, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateCollection(
+    id: number,
+    input: UpdateCollectionInput,
+  ): Promise<Collection> {
+    return this.request(`/api/collections/${id}`, Collection, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteCollection(id: number): Promise<Collection> {
+    return this.request(`/api/collections/${id}`, Collection, {
+      method: "DELETE",
+    });
+  }
+
+  async addBooksToCollection(
+    collectionId: number,
+    bookIds: readonly number[],
+  ): Promise<Collection> {
+    return this.request(`/api/collections/${collectionId}/books`, Collection, {
+      method: "POST",
+      body: JSON.stringify({ bookIds }),
+    });
+  }
+
+  async removeBooksFromCollection(
+    collectionId: number,
+    bookIds: readonly number[],
+  ): Promise<Collection> {
+    return this.request(`/api/collections/${collectionId}/books`, Collection, {
+      method: "DELETE",
+      body: JSON.stringify({ bookIds }),
+    });
+  }
+
+  async searchMetadata(
+    query: Partial<MetadataSearchQueryEncoded>,
+  ): Promise<readonly MetadataCandidate[]> {
+    const qs = buildMetadataSearchParams(query);
+    return this.request(
+      `/api/metadata/search${qs}`,
+      MetadataCandidatesArraySchema,
+    );
+  }
+
+  async applyMetadata(
+    bookId: number,
+    input: ApplyMetadataInputEncoded,
+  ): Promise<Book> {
+    return this.request(`/api/books/${bookId}/apply-metadata`, Book, {
       method: "POST",
       body: JSON.stringify(input),
     });
