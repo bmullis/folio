@@ -102,6 +102,9 @@ export function libraryReducer(
 ): LibraryState {
   switch (action.type) {
     case "CONNECTION_CHECKING":
+      if (state.connectionState === "connected") {
+        return state;
+      }
       return {
         ...state,
         connectionState: "connecting",

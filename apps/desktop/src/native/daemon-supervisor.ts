@@ -41,6 +41,41 @@ export interface ConnectionBannerInput {
   readonly isRestarting: boolean;
 }
 
+export interface HealthCheckOptions {
+  readonly silent?: boolean;
+}
+
+export interface HealthCheckCoordinator {
+  readonly run: (
+    task: (options: { readonly dispatchChecking: boolean }) => Promise<void>,
+    options?: HealthCheckOptions,
+  ) => Promise<void>;
+  readonly isInFlight: () => boolean;
+}
+
+export function createHealthCheckCoordinator(): HealthCheckCoordinator {
+  let inFlight: Promise<void> | null = null;
+
+  return {
+    isInFlight: () => inFlight !== null,
+    run: (task, options) => {
+      if (inFlight !== null) {
+        return inFlight;
+      }
+      const dispatchChecking = !(options?.silent ?? false);
+      const promise = (async () => {
+        await task({ dispatchChecking });
+      })().finally(() => {
+        if (inFlight === promise) {
+          inFlight = null;
+        }
+      });
+      inFlight = promise;
+      return promise;
+    },
+  };
+}
+
 const DEFAULT_LOG_PATH_HINT = "~/Library/Logs/Folio/daemon.log";
 
 function formatUnknownError(error: unknown): string {
