@@ -38,8 +38,10 @@ import { LibrarySidebar } from "./components/LibrarySidebar";
 import { ReaderView } from "./components/ReaderView";
 import { getFolioTheme } from "./components/theme";
 import {
+  createHealthCheckCoordinator,
   shouldPollDaemonSupervisor,
   type DaemonSupervisorStatus,
+  type HealthCheckOptions,
 } from "./native/daemon-supervisor";
 import { createNativeDaemonSupervisorBridge } from "./native/daemon-supervisor-native";
 import {
@@ -118,6 +120,7 @@ export function App() {
   const [coverRevisions, setCoverRevisions] = useState<
     Readonly<Record<number, number>>
   >({});
+  const [healthCheckCoordinator] = useState(createHealthCheckCoordinator);
   const booksRequestSeq = useRef(0);
   const metadataSearchSeq = useRef(0);
   const calibrePreviewSeq = useRef(0);
@@ -146,20 +149,26 @@ export function App() {
     [],
   );
 
-  const checkHealthAndFacets = useCallback(async () => {
-    dispatch({ type: "CONNECTION_CHECKING" });
-    try {
-      const health = await client.getHealth();
-      dispatch({ type: "CONNECTION_SUCCEEDED", health });
-      const facets = await client.getFacets();
-      dispatch({ type: "FACETS_LOADED", facets });
-    } catch (error) {
-      dispatch({
-        type: "CONNECTION_FAILED",
-        message: formatErrorMessage(error),
-      });
-    }
-  }, [client]);
+  const checkHealthAndFacets = useCallback(
+    (options?: HealthCheckOptions): Promise<void> =>
+      healthCheckCoordinator.run(async ({ dispatchChecking }) => {
+        if (dispatchChecking) {
+          dispatch({ type: "CONNECTION_CHECKING" });
+        }
+        try {
+          const health = await client.getHealth();
+          dispatch({ type: "CONNECTION_SUCCEEDED", health });
+          const facets = await client.getFacets();
+          dispatch({ type: "FACETS_LOADED", facets });
+        } catch (error) {
+          dispatch({
+            type: "CONNECTION_FAILED",
+            message: formatErrorMessage(error),
+          });
+        }
+      }, options),
+    [client, healthCheckCoordinator],
+  );
 
   const refreshFacets = useCallback(async () => {
     try {
@@ -193,7 +202,7 @@ export function App() {
       if (cancelled || next === null) return;
       setSupervisorStatus(next);
       if (next.state === "running" || next.state === "external") {
-        void checkHealthAndFacets();
+        void checkHealthAndFacets({ silent: true });
       }
     };
 
@@ -971,8 +980,13 @@ export function App() {
                 selection: { kind: "kindle" },
               });
             } else if (itemId === "refresh") {
-              void checkHealthAndFacets();
-              setRefreshToken((n) => n + 1);
+              if (state.connectionState === "connected") {
+                void refreshFacets();
+                setRefreshToken((n) => n + 1);
+              } else {
+                void checkHealthAndFacets();
+                setRefreshToken((n) => n + 1);
+              }
             } else if (itemId === "sort-dir") {
               dispatch({ type: "TOGGLE_SORT_DIR" });
             }

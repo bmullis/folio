@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { LibraryFacets } from "@folio/schema";
 import {
+  formatConnectionBannerContent,
+  shouldPollDaemonSupervisor,
+} from "../src/native/daemon-supervisor";
+import {
   buildListBooksQuery,
   buildSidebarItems,
   createInitialLibraryState,
@@ -201,6 +205,92 @@ describe("libraryReducer", () => {
     });
     expect(state.connectionState).toBe("connected");
     expect(state.health?.bookCount).toBe(15);
+  });
+
+  test("CONNECTION_CHECKING while connected keeps connected state and preserves data without flashing banner or polling", () => {
+    const sampleBook = {
+      id: 1,
+      title: "The Left Hand of Darkness",
+      sortTitle: "left hand of darkness",
+      authors: ["Ursula K. Le Guin"],
+      series: null,
+      seriesIndex: null,
+      description: null,
+      publisher: null,
+      publishedDate: null,
+      language: null,
+      isbn: null,
+      rating: null,
+      readingStatus: "reading" as const,
+      coverPath: null,
+      hasCover: false,
+      tags: [],
+      collectionIds: [],
+      collectionNames: [],
+      formats: [],
+      syncedToKindle: false,
+      kindleRemotePath: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    let state = libraryReducer(createInitialLibraryState(), {
+      type: "CONNECTION_SUCCEEDED",
+      health: {
+        ok: true,
+        service: "folio-daemon",
+        version: "0.1.0",
+        dataDir: "/tmp/folio",
+        bookCount: 15,
+        calibreAvailable: false,
+      },
+    });
+    state = libraryReducer(state, {
+      type: "FACETS_LOADED",
+      facets: sampleFacets,
+    });
+    state = libraryReducer(state, {
+      type: "BOOKS_LOADED",
+      books: [sampleBook],
+    });
+
+    const next = libraryReducer(state, { type: "CONNECTION_CHECKING" });
+
+    expect(next).toBe(state);
+    expect(next.connectionState).toBe("connected");
+    expect(next.health).toEqual(state.health);
+    expect(next.facets).toEqual(sampleFacets);
+    expect(next.books).toEqual([sampleBook]);
+    expect(
+      formatConnectionBannerContent({
+        connectionState: next.connectionState,
+        errorMessage: next.connectionError,
+        supervisorStatus: {
+          state: "running",
+          managed: true,
+          logPath: "/Users/alice/Library/Logs/Folio/daemon.log",
+          restartCount: 0,
+        },
+        bridgeAvailable: true,
+        isRestarting: false,
+      }).visible,
+    ).toBe(false);
+    expect(shouldPollDaemonSupervisor(next.connectionState, null, true)).toBe(
+      false,
+    );
+  });
+
+  test("CONNECTION_CHECKING while disconnected transitions to connecting and clears connectionError", () => {
+    let state = libraryReducer(createInitialLibraryState(), {
+      type: "CONNECTION_FAILED",
+      message: "Connection refused",
+    });
+    expect(state.connectionState).toBe("disconnected");
+    expect(state.connectionError).toBe("Connection refused");
+
+    state = libraryReducer(state, { type: "CONNECTION_CHECKING" });
+    expect(state.connectionState).toBe("connecting");
+    expect(state.connectionError).toBeNull();
   });
 
   test("handles view mode, sort field defaults, sort direction toggle, and book selection", () => {

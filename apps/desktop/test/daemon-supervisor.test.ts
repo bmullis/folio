@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   createDaemonSupervisorBridge,
+  createHealthCheckCoordinator,
   createUnavailableDaemonSupervisorBridge,
   formatConnectionBannerContent,
   formatDisplayLogPath,
@@ -248,5 +249,98 @@ describe("shouldPollDaemonSupervisor", () => {
     expect(shouldPollDaemonSupervisor("disconnected", null, true)).toBe(true);
     expect(shouldPollDaemonSupervisor("connected", null, true)).toBe(false);
     expect(shouldPollDaemonSupervisor("disconnected", null, false)).toBe(false);
+  });
+
+  test("connected state keeps ConnectionBanner hidden and supervisor polling off even with supervisor statuses", () => {
+    const runningStatus: DaemonSupervisorStatus = {
+      state: "running",
+      managed: true,
+      logPath: "/Users/alice/Library/Logs/Folio/daemon.log",
+      restartCount: 0,
+    };
+    const externalStatus: DaemonSupervisorStatus = {
+      state: "external",
+      managed: false,
+      logPath: "/Users/alice/Library/Logs/Folio/daemon.log",
+      restartCount: 0,
+    };
+
+    for (const status of [null, runningStatus, externalStatus]) {
+      expect(shouldPollDaemonSupervisor("connected", status, true)).toBe(false);
+      expect(
+        formatConnectionBannerContent({
+          connectionState: "connected",
+          errorMessage: null,
+          supervisorStatus: status,
+          bridgeAvailable: true,
+          isRestarting: false,
+        }).visible,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("createHealthCheckCoordinator", () => {
+  test("coalesces overlapping health checks into a single in-flight run", async () => {
+    const coordinator = createHealthCheckCoordinator();
+    let invocations = 0;
+    let releaseFirst: (() => void) | null = null;
+    const dispatchedFlags: boolean[] = [];
+
+    const first = coordinator.run(async ({ dispatchChecking }) => {
+      invocations += 1;
+      dispatchedFlags.push(dispatchChecking);
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    });
+
+    expect(coordinator.isInFlight()).toBe(true);
+
+    const second = coordinator.run(
+      async ({ dispatchChecking }) => {
+        invocations += 1;
+        dispatchedFlags.push(dispatchChecking);
+      },
+      { silent: true },
+    );
+
+    expect(second).toBe(first);
+    expect(invocations).toBe(1);
+
+    releaseFirst?.();
+    await Promise.all([first, second]);
+
+    expect(coordinator.isInFlight()).toBe(false);
+    expect(dispatchedFlags).toEqual([true]);
+
+    // Subsequent run after completion executes normally
+    await coordinator.run(
+      async ({ dispatchChecking }) => {
+        invocations += 1;
+        dispatchedFlags.push(dispatchChecking);
+      },
+      { silent: true },
+    );
+    expect(invocations).toBe(2);
+    expect(dispatchedFlags).toEqual([true, false]);
+  });
+
+  test("passes dispatchChecking=false when silent is true and clears in-flight state on rejection", async () => {
+    const coordinator = createHealthCheckCoordinator();
+    let seenDispatchChecking: boolean | null = null;
+
+    await expect(
+      coordinator.run(
+        async ({ dispatchChecking }) => {
+          seenDispatchChecking = dispatchChecking;
+          throw new Error("network down");
+        },
+        { silent: true },
+      ),
+    ).rejects.toThrow("network down");
+
+    expect(seenDispatchChecking).toBe(false);
+    expect(coordinator.isInFlight()).toBe(false);
   });
 });
