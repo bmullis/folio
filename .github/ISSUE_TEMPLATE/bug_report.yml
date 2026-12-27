@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a reproducible bug in Folio
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step instructions to reproduce the behavior.
+      placeholder: |
+        1. Open Folio
+        2. Click '...'
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS Version
+      placeholder: "e.g. macOS 15.3 (Apple Silicon)"
+    validations:
+      required: true
+  - type: input
+    id: bun_version
+    attributes:
+      label: Bun Version
+      description: Output of `bun --version`
+      placeholder: "e.g. 1.2.x"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs
+      description: Paste any relevant daemon, desktop, or terminal logs. Remove any personal paths or credentials before posting.
+      render: shell
+    validations:
+      required: false
