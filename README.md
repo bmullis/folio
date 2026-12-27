@@ -1,38 +1,37 @@
 # Folio
 
-Folio is an open-source, local-first native macOS book library manager built with NitroUI Desktop, Bun, SQLite FTS5, Effect, MCP, and wireless/USB Kindle sync.
+**An open-source, local-first native macOS book library manager — built with NitroUI Desktop, Bun, SQLite FTS5, Effect, MCP, and wireless/USB Kindle sync.**
+
+[![CI](https://github.com/bmullis/folio/actions/workflows/ci.yml/badge.svg)](https://github.com/bmullis/folio/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: macOS 13+](https://img.shields.io/badge/Platform-macOS%2013%2B-black.svg)](#prerequisites)
+[![Runtime: Bun >= 1.2](https://img.shields.io/badge/Bun-%3E%3D1.2-fbf0df.svg)](https://bun.sh/)
+[![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-6e40c9.svg)](#mcp-server-ai-agent-integration)
+
+---
 
 ## Features
 
-- **Managed local Library**: Copies DRM-free ebooks into `~/Folio Library` with SHA-256 deduplication, zero-Calibre EPUB metadata/cover extraction, and SQLite FTS5 full-text search.
-- **Organization & curation**: Reading statuses (`unread`, `reading`, `finished`), case-insensitive Tags, SF Symbol Collections with manual ordering, and live sidebar Library Facets.
-- **Online metadata enrichment**: Search Open Library and Google Books for Metadata Candidates and apply chosen fields and Covers.
-- **USB & SSH Kindle sync**: Configure a Device Profile for USB or SSH/SFTP transfer, with optional cached EPUB-to-AZW3 conversion when Calibre's `ebook-convert` is installed.
+- **Managed local Library**: Copies DRM-free ebooks into `~/Folio Library` with SHA-256 deduplication, zero-Calibre EPUB metadata and cover extraction, and SQLite FTS5 full-text search.
+- **Native macOS EPUB & PDF Reader**: Built-in `PDFKit` PDF viewer and sandboxed `WKWebView` EPUB reader with persisted Reading Progress, Table of Contents navigation, themes and typography controls, and one-click Mark as Finished.
+- **Read-only Calibre Library Import**: Preview and import Books, Book Formats, Covers, Tags, series, and ratings from an existing Calibre `metadata.db` without modifying your Calibre library.
+- **Organization & Curation**: Reading Statuses (`unread`, `reading`, `finished`), case-insensitive Tags, SF Symbol Collections with manual ordering, and live sidebar Library Facets.
+- **Online Metadata & Cover Enrichment**: Search Open Library and Google Books for Metadata Candidates and apply chosen bibliographic fields and Covers.
+- **USB & Wireless SSH Kindle Sync**: Configure a Device Profile for USB or SSH/SFTP transfer, with optional cached Calibre `ebook-convert` EPUB-to-AZW3 conversion when needed for stock Kindle sideloading.
 - **Kindle Clippings & Highlights**: Import `My Clippings.txt` directly from a connected Kindle or local file with fingerprint deduplication and automatic Book linking.
-- **Local HTTP daemon & MCP server**: Typed local REST API on `127.0.0.1:4747` and a stdio MCP server sharing the same Effect-backed Library services.
+- **Automatic Daemon Supervision & Local API**: The macOS app automatically launches and supervises the local `127.0.0.1:4747` HTTP daemon with health checks and crash recovery.
+- **First-Class MCP Server**: Stdio MCP server (`bun run mcp`) exposing **26 tools**, **7 `folio://` resources & templates**, and **4 workflow prompts** backed by the same Effect services as the desktop app.
 
-## Architecture
+## Quick Start
 
-Folio is a Bun workspace monorepo with three packages:
+### Prerequisites
 
-```text
-packages/
-  schema/   @folio/schema  — Effect Schema single source of truth for domain models, API payloads, and tagged errors
-  daemon/   @folio/daemon  — Bun + SQLite FTS5 + Effect services, HTTP daemon (127.0.0.1:4747), and stdio MCP server
-apps/
-  desktop/  desktop        — Native macOS NitroUI React app consuming @folio/schema and the daemon HTTP API
-```
-
-For domain terminology and architecture decisions, see [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/).
-
-## Prerequisites
-
-- **macOS** (for the NitroUI desktop app; `@folio/schema` and `@folio/daemon` run on any platform supported by Bun)
+- **macOS 13+** (for the NitroUI desktop app; `@folio/schema` and `@folio/daemon` run on any platform supported by Bun)
 - **[Bun](https://bun.sh/)** (`>= 1.2`)
-- **Xcode / Swift toolchain** (only required to build/run `apps/desktop`)
+- **Xcode / Swift toolchain** (only required to build or run `apps/desktop`)
 - **Calibre (`ebook-convert`)** *(optional)* — only required if converting EPUBs to AZW3 for stock Kindle sideloading
 
-## Local Setup
+### Install & Verify
 
 ```bash
 # Install all workspace dependencies
@@ -45,26 +44,43 @@ bun run typecheck
 bun test
 ```
 
-## Running Locally
+### Running Locally
+
+Both desktop commands **automatically launch and supervise the local HTTP daemon** (`127.0.0.1:4747`) — no second terminal is required:
 
 ```bash
-# Start the local HTTP daemon (127.0.0.1:4747)
+# Launch the macOS desktop app in dev mode with HMR (auto-starts daemon)
+bun run desktop:start
+
+# Build and run the macOS desktop app (auto-starts daemon)
+bun run desktop:run
+```
+
+For standalone or headless usage:
+
+```bash
+# Run the local HTTP daemon standalone (127.0.0.1:4747)
 bun run daemon
 
-# Start the stdio MCP server
+# Run the stdio MCP server
 bun run mcp
-
-# Start the NitroUI macOS desktop app
-bun run desktop:run
 ```
 
 ## MCP Server (AI Agent Integration)
 
-Folio includes a stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server (`bun run mcp`) backed by the same Effect `LibraryService` as the desktop app. It exposes **26 tools**, **7 `folio://` resources & templates**, and **4 workflow prompts** so AI assistants can ingest ebooks, audit and organize your Library, pull Kindle Clippings, sync your Kindle, and read EPUB chapters for spoiler-free recaps.
+Folio includes a stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server (`bun run mcp`) backed by the same Effect `LibraryService` as the desktop app.
 
-Replace `/path/to/folio` below with the path to your local Folio checkout. `FOLIO_DATA_DIR` is optional and defaults to `~/Folio Library`.
+### What you can ask your AI assistant
+
+- **Import a folder of ebooks**: *"Scan `~/Downloads/ebooks` for new EPUBs and PDFs, show me a dry-run preview first, then import them."*
+- **Audit and enrich your Library**: *"Run a library audit, find Books missing Covers or descriptions, and fetch candidate metadata from Open Library."*
+- **Get a spoiler-free chapter recap**: *"I'm picking back up on my current book — give me a spoiler-free recap up to my saved reading progress using my highlights."*
+- **Run a Kindle sync session**: *"Check if my Kindle is connected, import any new highlights from `My Clippings.txt`, and sync my `reading` books."*
+- **Curate Collections & Tags**: *"Find all my sci-fi books tagged `unread` and organize them into a new `Summer Sci-Fi` Collection."*
 
 ### Host Setup
+
+Replace `/path/to/folio` below with the path to your local Folio checkout. `FOLIO_DATA_DIR` is optional and defaults to `~/Folio Library`.
 
 #### Claude Desktop
 
@@ -139,7 +155,10 @@ Add to your Antigravity `mcp_config.json`:
 }
 ```
 
-### MCP Tools
+### MCP Reference
+
+<details>
+<summary><strong>MCP Tools (26 tools)</strong></summary>
 
 #### Library & Books
 
@@ -192,7 +211,10 @@ Add to your Antigravity `mcp_config.json`:
 | `folio_update_device_profile` | Update Kindle Device Profile settings |
 | `folio_sync_book` | Sync a Book to the Kindle (converting EPUB to cached AZW3 when needed) or unsync a synced Book |
 
-### MCP Resources & Resource Templates
+</details>
+
+<details>
+<summary><strong>MCP Resources &amp; Resource Templates (7 resources)</strong></summary>
 
 All resources return `application/json`.
 
@@ -206,7 +228,10 @@ All resources return `application/json`.
 | `folio://books/{bookId}/highlights` | Template | Kindle Highlights linked to a specific Book |
 | `folio://books/{bookId}/toc` | Template | EPUB Table of Contents and reading spine for a specific Book |
 
-### MCP Prompts
+</details>
+
+<details>
+<summary><strong>MCP Prompts (4 workflow prompts)</strong></summary>
 
 | Prompt | Arguments | Description |
 | --- | --- | --- |
@@ -214,6 +239,22 @@ All resources return `application/json`.
 | `kindle_sync_session` | *(none)* | Check Kindle status and Device Profile, import latest Clippings, and sync/unsync Books as appropriate |
 | `summarize_highlights` | `bookId` *(optional)*, `tag` *(optional)* | Load Highlights (optionally scoped by Book ID or Tag) and synthesize themes, quotes, and citations |
 | `reading_recap` | `bookId` *(required)* | Inspect Reading Progress, TOC, Highlights, and chapter text up to your current position for a spoiler-free recap |
+
+</details>
+
+## Architecture
+
+Folio is a Bun workspace monorepo with three packages:
+
+```text
+packages/
+  schema/   @folio/schema  — Effect Schema single source of truth for domain models, API payloads, and tagged errors
+  daemon/   @folio/daemon  — Bun + SQLite FTS5 + Effect services, HTTP daemon (127.0.0.1:4747), and stdio MCP server
+apps/
+  desktop/  desktop        — Native macOS NitroUI React app consuming @folio/schema and the daemon HTTP API
+```
+
+For domain terminology and architecture decisions, see [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/).
 
 ## Configuration
 
@@ -233,6 +274,26 @@ Folio ships with zero hardcoded personal device names, LAN IPs, MAC addresses, o
 | `KINDLE_SSH_USER` | `root` | SSH username |
 | `KINDLE_SSH_KEY_PATH` | `~/.ssh/id_ed25519` | Path to SSH private key (used only if present) |
 | `CALIBRE_BIN_DIR` | *(auto-detected)* | Optional directory containing `ebook-convert` |
+
+## Security & Privacy
+
+- **100% local-first**: Your SQLite database, ebooks, covers, and highlights stay on your machine.
+- **Localhost-only daemon**: The HTTP API binds exclusively to `127.0.0.1` by default.
+- **Read-only Calibre import**: Importing from Calibre never modifies your existing Calibre library or `metadata.db`.
+- **Sandboxed EPUB reader**: Chapter content renders in a sandboxed `WKWebView` with JavaScript disabled (`allowsContentJavaScript = false`) and a strict `script-src 'none'` CSP.
+- **Zero telemetry**: No analytics, tracking, or background phone-home requests.
+
+See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting instructions.
+
+## Contributing
+
+Contributions are welcome! Please review:
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, strict TypeScript conventions, and testing guidelines
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community standards
+- [SECURITY.md](SECURITY.md) — security model and private vulnerability disclosure
+- [GLOSSARY.md](GLOSSARY.md) — canonical domain terminology
+- [docs/adr/](docs/adr/) — architectural decision records
 
 ## License
 

@@ -1,7 +1,7 @@
 {
-  "name": "desktop",
+  "name": "Folio",
   "product": "desktop",
-  "bundleId": "com.example.desktop",
+  "bundleId": "io.github.bmullis.folio",
   "version": "1.0.0",
   "buildNumber": "1",
   "minimumMacOS": "13.0",

@@ -2,7 +2,19 @@
   "name": "folio",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Folio — an open-source, native macOS book library manager built with NitroUI Desktop, Bun, SQLite FTS5, Effect, MCP, and wireless/USB Kindle sync.",
+  "homepage": "https://github.com/bmullis/folio#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bmullis/folio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/bmullis/folio/issues"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  },
   "workspaces": [
     "packages/schema",
     "packages/daemon",

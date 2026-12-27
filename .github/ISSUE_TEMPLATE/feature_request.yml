@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a new feature or improvement for Folio
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem or workflow gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior or UX you would like to see.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Folio does this primarily affect?
+      options:
+        - Desktop UI
+        - Daemon
+        - MCP
+        - Kindle Sync
+        - Reader
+    validations:
+      required: true
